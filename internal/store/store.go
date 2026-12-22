@@ -110,7 +110,8 @@ func (s *SQLite) List() ([]job.Job, error) {
 }
 
 // Due returns the enabled jobs whose next run time is at or before now.
-// The index on next_run_at keeps this fast with many jobs.
+// The partial index jobs_due holds only enabled jobs, so this stays fast
+// with many jobs, paused ones included.
 func (s *SQLite) Due(now time.Time) ([]job.Job, error) {
 	return s.queryJobs(`SELECT `+jobColumns+` FROM jobs
 		WHERE enabled = 1 AND next_run_at <= ?
@@ -250,15 +251,12 @@ func (s *SQLite) RecoverInterrupted(now time.Time) (int, error) {
 	}
 	for rows.Next() {
 		var it interrupted
-		var startedAt string
+		var startedAt int64
 		if err := rows.Scan(&it.run.ID, &it.jobID, &startedAt); err != nil {
 			rows.Close()
 			return 0, err
 		}
-		if it.run.StartedAt, err = parseTime(startedAt); err != nil {
-			rows.Close()
-			return 0, err
-		}
+		it.run.StartedAt = parseTime(startedAt)
 		list = append(list, it)
 	}
 	rows.Close()
@@ -298,19 +296,15 @@ func (s *SQLite) Runs(jobID string, limit int) ([]job.Run, error) {
 	for rows.Next() {
 		var (
 			r          job.Run
-			startedAt  string
-			finishedAt sql.NullString
+			startedAt  int64
+			finishedAt sql.NullInt64
 		)
 		if err := rows.Scan(&r.ID, &startedAt, &finishedAt, &r.Status, &r.Output, &r.Error); err != nil {
 			return nil, err
 		}
-		if r.StartedAt, err = parseTime(startedAt); err != nil {
-			return nil, err
-		}
+		r.StartedAt = parseTime(startedAt)
 		if finishedAt.Valid {
-			if r.FinishedAt, err = parseTime(finishedAt.String); err != nil {
-				return nil, err
-			}
+			r.FinishedAt = parseTime(finishedAt.Int64)
 		}
 		runs = append(runs, r)
 	}
@@ -358,9 +352,11 @@ func jobValues(j job.Job) ([]any, error) {
 // scanJob reads one row of jobColumns.
 func scanJob(row interface{ Scan(...any) error }) (job.Job, error) {
 	var (
-		j                  job.Job
-		spec, createdAt    string
-		nextRunAt, lastRun sql.NullString
+		j         job.Job
+		spec      string
+		createdAt int64
+		nextRunAt sql.NullInt64
+		lastRun   sql.NullString
 	)
 	if err := row.Scan(&j.ID, &spec, &j.Enabled, &j.Running, &nextRunAt, &lastRun, &createdAt); err != nil {
 		return job.Job{}, err
@@ -369,10 +365,7 @@ func scanJob(row interface{ Scan(...any) error }) (job.Job, error) {
 		return job.Job{}, fmt.Errorf("job %s: read spec: %w", j.ID, err)
 	}
 	if nextRunAt.Valid {
-		t, err := parseTime(nextRunAt.String)
-		if err != nil {
-			return job.Job{}, err
-		}
+		t := parseTime(nextRunAt.Int64)
 		j.NextRunAt = &t
 	}
 	if lastRun.Valid {
@@ -381,20 +374,18 @@ func scanJob(row interface{ Scan(...any) error }) (job.Job, error) {
 			return job.Job{}, fmt.Errorf("job %s: read last run: %w", j.ID, err)
 		}
 	}
-	var err error
-	j.CreatedAt, err = parseTime(createdAt)
-	return j, err
+	j.CreatedAt = parseTime(createdAt)
+	return j, nil
 }
 
-// timeFormat stores times as fixed-width UTC text. Because every value has
-// the same length and order of fields, comparing the strings in SQL
-// (next_run_at <= ?) gives the same result as comparing the times.
-const timeFormat = "2006-01-02T15:04:05.000000000Z"
+// Times are stored as INTEGER Unix milliseconds (UTC): smaller than text,
+// compared as numbers in SQL, and the same as BIGINT in PostgreSQL.
+// Anything finer than a millisecond is dropped.
 
-func formatTime(t time.Time) string {
-	return t.UTC().Format(timeFormat)
+func formatTime(t time.Time) int64 {
+	return t.UnixMilli()
 }
 
-func parseTime(s string) (time.Time, error) {
-	return time.Parse(timeFormat, s)
+func parseTime(ms int64) time.Time {
+	return time.UnixMilli(ms).UTC()
 }

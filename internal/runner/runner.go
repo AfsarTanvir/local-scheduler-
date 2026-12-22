@@ -19,7 +19,8 @@ func Run(ctx context.Context, j job.Job) job.Run {
 	ctx, cancel := context.WithTimeout(ctx, j.Timeout())
 	defer cancel()
 
-	run := job.Run{StartedAt: time.Now().UTC()}
+	// Times are stored to the millisecond.
+	run := job.Run{StartedAt: time.Now().UTC().Truncate(time.Millisecond)}
 
 	var output string
 	var err error
@@ -32,7 +33,7 @@ func Run(ctx context.Context, j job.Job) job.Run {
 		err = fmt.Errorf("unknown job type %q", j.Type)
 	}
 
-	run.FinishedAt = time.Now().UTC()
+	run.FinishedAt = time.Now().UTC().Truncate(time.Millisecond)
 	run.Output = truncate(output, maxOutput)
 	run.Status = job.StatusSuccess
 	if err != nil {
