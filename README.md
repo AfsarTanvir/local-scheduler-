@@ -267,3 +267,7 @@ gofmt -l .             # list badly formatted files (should print nothing)
 The end-to-end test starts the real server with a fake API next to it and checks
 the behavior from the outside: scheduling, failures and timeouts, pause/resume,
 restarts, graceful shutdown, recovery after `kill -9`, and memory use.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
