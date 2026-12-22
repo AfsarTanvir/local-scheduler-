@@ -7,7 +7,7 @@ Tell it **when** (a cron schedule or a one-time date) and **what** (call a URL o
 - **One binary, no dependencies**: the database (SQLite) is built in; no server to install.
 - Runs on **Linux, macOS and Windows**, with or without Docker.
 
-> Status: early (roadmap Step 2 done). Jobs and run history are saved in SQLite. See [ROADMAP.md](ROADMAP.md).
+> Status: early (roadmap Step 2 done, plus the optional API key from Step 7). Jobs and run history are saved in SQLite. See [ROADMAP.md](ROADMAP.md).
 
 ## How it works
 
@@ -178,7 +178,9 @@ curl localhost:8080/jobs -H "Authorization: Bearer change-me"
 
 Without the header the answer is `401` with code `unauthorized`. `/health` and
 `/openapi.yaml` stay public so health checks keep working. Without `API_KEY` the
-API is open, which is fine when only your machine can reach it.
+API is open. Note that the server listens on all network interfaces (`:8080`), not
+only `localhost`, so "only my machine can reach it" depends on your firewall, or in
+Docker on publishing the port as `-p 127.0.0.1:8080:8080`. See [Security](#security).
 
 Errors always have the same shape:
 
@@ -204,6 +206,9 @@ The full description is in [internal/api/openapi.yaml](internal/api/openapi.yaml
 
 ### Rules
 
+- **Shortest interval:** the scheduler checks for due jobs once a second, so `@every 1s` is
+  the fastest a job can repeat. A run that takes longer than the interval makes the next run be skipped (see below).
+  Only the newest 100 runs are kept, so a job that runs every second keeps under 2 minutes of history.
 - **No overlap:** if a job is still running when its next run is due, that run is skipped.
   A one-time job has only that run, so it waits for the running one (e.g. a "run now") to finish instead.
 - **Missed runs** (paused, machine asleep) turn into one catch-up run, then the normal schedule continues.
@@ -211,7 +216,23 @@ The full description is in [internal/api/openapi.yaml](internal/api/openapi.yaml
 - **Crash** (`kill -9`, power loss): on the next start, runs that were in progress are marked `failed`
   ("interrupted") and are not repeated. Their jobs continue with the next scheduled run.
 
+- **Timeouts and shell jobs:** when a shell job times out, `sh` is killed, but programs it started
+  in the background may keep running. Prefer commands that do their work in the foreground.
+- **One instance per database:** never start two schedulers on the same database file (for example
+  two containers on one volume). Both would run every job, and each would mark the other's runs as interrupted.
+
 Why these rules: [docs/decisions/](docs/decisions/).
+
+## Security
+
+The scheduler does what anyone who can reach its API tells it to. Keep that in mind:
+
+- **Set `API_KEY`** whenever anything other than your own machine can reach the port.
+- **HTTP jobs can call any address the scheduler can reach**, including services on your private
+  network and cloud metadata addresses (`169.254.169.254`). Someone with API access can use it to reach them.
+- **Job headers and bodies are stored as plain text** in the database and returned by `GET /jobs`.
+  Anyone with API access, or with a copy of the database file, can read tokens you put there.
+- **Shell jobs** (`ALLOW_SHELL_JOBS=true`) let anyone with API access run any command as the scheduler's user.
 
 ## Configuration
 

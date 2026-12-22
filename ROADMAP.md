@@ -122,7 +122,7 @@ Don't start a step until the previous step's "Done when" is true.
 - [x] Multi-stage `Dockerfile` (small image, non-root user)
 - [ ] `HEALTHCHECK` using `/health`
 - [ ] Configuration via environment variables (port, DB connection, log level)
-- [ ] `docker-compose.yml` example in the README
+- [x] `docker-compose.yml` example in the README
 - [ ] GitHub Actions: build + test on push (Linux, macOS, Windows runners)
 - [ ] Multi-arch image (`linux/amd64`, `linux/arm64`) with `docker buildx`, pushed to Docker Hub on git tag
 - [ ] Standalone binaries for Linux / macOS / Windows attached to GitHub Releases (GoReleaser does this for Go)
