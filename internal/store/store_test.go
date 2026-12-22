@@ -13,7 +13,7 @@ import (
 
 // openTemp opens a new database in a temporary directory that is
 // deleted after the test.
-func openTemp(t *testing.T) (*Store, string) {
+func openTemp(t *testing.T) (*SQLite, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "data", "test.db")
 	s, err := Open(path)

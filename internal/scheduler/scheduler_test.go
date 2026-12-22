@@ -31,7 +31,7 @@ func (f *fakeRunner) run(ctx context.Context, j job.Job) job.Run {
 	return job.Run{Status: job.StatusSuccess}
 }
 
-func setup(t *testing.T) (*Scheduler, *store.Store, *fakeRunner) {
+func setup(t *testing.T) (*Scheduler, store.Store, *fakeRunner) {
 	t.Helper()
 	st := openStore(t)
 	f := &fakeRunner{}
@@ -39,7 +39,7 @@ func setup(t *testing.T) (*Scheduler, *store.Store, *fakeRunner) {
 }
 
 // openStore opens a database in a temporary directory that is deleted after the test.
-func openStore(t *testing.T) *store.Store {
+func openStore(t *testing.T) store.Store {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {
@@ -51,7 +51,7 @@ func openStore(t *testing.T) *store.Store {
 
 // addJob creates a job at now. A non-empty schedule makes a repeating job,
 // otherwise it is a one-time job at runAt.
-func addJob(t *testing.T, st *store.Store, now time.Time, schedule string, runAt time.Time) job.Job {
+func addJob(t *testing.T, st store.Store, now time.Time, schedule string, runAt time.Time) job.Job {
 	t.Helper()
 	spec := job.Spec{
 		Name: "test",
