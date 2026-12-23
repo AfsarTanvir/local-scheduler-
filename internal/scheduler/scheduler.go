@@ -83,6 +83,7 @@ func (s *Scheduler) tick(now time.Time) {
 		return
 	}
 
+	s.startRetries(now)
 	jobs, err := s.store.Due(now)
 	if err != nil {
 		slog.Error("loading due jobs failed", "err", err)
@@ -152,34 +153,101 @@ func (s *Scheduler) RunNow(id string) (job.Job, error) {
 	return claimed, nil
 }
 
-// start runs j in a goroutine. It records the run in the history before
-// it starts and saves the result when it finishes.
+// start runs j in a goroutine as a new run.
 // The caller must hold s.mu and must have set j.Running.
 func (s *Scheduler) start(j job.Job) {
+	s.launch(j, job.Run{})
+}
+
+// launch runs one try of j in a goroutine. prev is the run being retried,
+// or empty for a new run, which is recorded in the history first.
+//
+// A failed try that may be repeated is saved as "retrying" with the time
+// of the next try; the job stays busy, so its schedule skips meanwhile.
+// Otherwise the result is saved and the job is freed. A try cut off by
+// shutdown also counts as failed and is retried after the restart.
+func (s *Scheduler) launch(j job.Job, prev job.Run) {
 	s.running.Add(1)
 	go func() {
 		defer s.running.Done()
+		runID := prev.ID
+		if runID == 0 {
+			var err error
+			if runID, err = s.store.StartRun(j.ID, time.Now()); err != nil {
+				// Don't run without a history row; free the job for its next run.
+				slog.Error("could not record run start", "job", j.ID, "err", err)
+				s.store.Update(j.ID, func(j *job.Job) error {
+					j.Running = false
+					return nil
+				})
+				return
+			}
+		}
+		attempt := prev.Attempts + 1
+		slog.Info("job started", "job", j.ID, "name", j.Name, "run", runID, "attempt", attempt)
+		info := job.RunInfo{RunID: runID}
+		if j.Type == job.TypeHTTP {
+			// Without secrets the call still goes out, with the run headers
+			// but unsigned; receivers that check signatures will refuse it.
+			var err error
+			if info.Secrets, err = s.store.SigningSecrets(j.AppID, time.Now()); err != nil {
+				slog.Error("could not load signing secret", "job", j.ID, "err", err)
+			}
+		}
+		result := s.run(job.WithRunInfo(s.ctx, info), j)
+		result.ID = runID
+		result.Attempts = attempt
+		if !j.KeepsOutput() {
+			result.Output = ""
+		}
+		if !prev.StartedAt.IsZero() {
+			result.StartedAt = prev.StartedAt // a run starts with its first try
+		}
 
-		runID, err := s.store.StartRun(j.ID, time.Now())
-		if err != nil {
-			// Don't run without a history row; free the job for its next run.
-			slog.Error("could not record run start", "job", j.ID, "err", err)
-			s.store.Update(j.ID, func(j *job.Job) error {
-				j.Running = false
-				return nil
-			})
+		if result.Status == job.StatusFailed && attempt < j.MaxAttempts() && result.Retryable() {
+			at := time.Now().Add(job.RetryDelay(attempt)).UTC().Truncate(time.Millisecond)
+			result.RetryAt = &at
+			if err := s.store.RetryRun(j.ID, result); err != nil {
+				slog.Error("could not save retry", "job", j.ID, "run", runID, "err", err)
+				s.finish(j, result) // free the job rather than leaving it busy
+				return
+			}
+			slog.Warn("job failed, will retry", "job", j.ID, "name", j.Name, "run", runID,
+				"attempt", attempt, "retryAt", at, "error", result.Error)
 			return
 		}
-		slog.Info("job started", "job", j.ID, "name", j.Name, "run", runID)
-
-		result := s.run(s.ctx, j)
-		result.ID = runID
-
-		if err := s.store.FinishRun(j.ID, result); err != nil {
-			slog.Error("could not save run result", "job", j.ID, "run", runID, "err", err)
-		}
-		slog.Info("job finished", "job", j.ID, "name", j.Name, "run", runID, "status", result.Status, "error", result.Error)
+		s.finish(j, result)
 	}()
+}
+
+// finish saves the final result of a run and frees the job.
+func (s *Scheduler) finish(j job.Job, result job.Run) {
+	result.RetryAt = nil
+	if err := s.store.FinishRun(j.ID, result); err != nil {
+		slog.Error("could not save run result", "job", j.ID, "run", result.ID, "err", err)
+	}
+	slog.Info("job finished", "job", j.ID, "name", j.Name, "run", result.ID, "status", result.Status,
+		"attempts", result.Attempts, "error", result.Error)
+}
+
+// startRetries starts the tries that are due at now. The caller must hold s.mu.
+func (s *Scheduler) startRetries(now time.Time) {
+	retries, err := s.store.DueRetries(now)
+	if err != nil {
+		slog.Error("loading due retries failed", "err", err)
+		return
+	}
+	for _, r := range retries {
+		claimed, err := s.store.ClaimRetry(r.RunID)
+		if err != nil || !claimed {
+			continue
+		}
+		j, err := s.store.Get(r.JobID)
+		if err != nil {
+			continue // deleted meanwhile: its runs went with it
+		}
+		s.launch(j, job.Run{ID: r.RunID, Attempts: r.Attempts, StartedAt: r.StartedAt})
+	}
 }
 
 // Pause stops future runs of a job. A run already in progress finishes normally.
