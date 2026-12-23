@@ -254,7 +254,7 @@ Open `http://localhost:8080/` (it redirects to `/ui/`). It shows usage and failu
 jobs (run now, pause, resume, delete), runs across jobs, applications with their keys and signing
 secrets, the audit log and users.
 
-- Without `API_KEY` (or with `LOCAL_DEV=true`) it opens without a login, like the API.
+- Without `API_KEY` it opens without a login, like the API. With `API_KEY` set it always needs a login, `LOCAL_DEV` or not.
 - Otherwise log in. Start the server once with `ADMIN_EMAIL` and `ADMIN_PASSWORD` (12+ characters) to
   create the first owner; that user adds others in the dashboard. Owners can change everything,
   viewers only look (and cannot see signing secrets).
@@ -335,11 +335,13 @@ database: anyone with the database file can sign calls.
 Some apps call a local scheduler without any key, for example apps whose local setup replaces AWS
 EventBridge one-time schedules with `POST /schedules`. With `API_KEY` set and `LOCAL_DEV=true`:
 
-- a request **without** `Authorization` acts as the admin, in the `default` application;
+- a request **without** `Authorization`, from this machine only, may use `POST /schedules` and `DELETE /schedules/{name}`,
+  in the `default` application. Everything else (jobs, applications, keys, users, reports and the
+  dashboard) still needs a key or a login;
 - a request **with** a key must still send a valid one.
 
 So keyless local apps and apps that use keys can share one scheduler. Never set `LOCAL_DEV` on a
-server others can reach: anyone could then manage every job.
+server others can reach: anyone could then create and delete schedules that call any address.
 
 ## Security
 
@@ -374,7 +376,7 @@ The scheduler does what anyone who can reach its API tells it to. Keep that in m
 | `STATS_KEEP_DAYS` | `400` | Hourly usage rows older than this are deleted, daily |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | (none) | Creates this dashboard owner at startup if no user has the email. Unset the password afterwards |
 | `SECURE_COOKIES` | `false` | `true`: the session cookie is only sent over HTTPS (set it behind a TLS proxy) |
-| `LOCAL_DEV` | `false` | `true`: requests without a key act as the admin, even with `API_KEY` set. Only on your own machine |
+| `LOCAL_DEV` | `false` | `true`: with `API_KEY` set, requests without a key may still create and delete named schedules (`/schedules`), nothing else. Only on your own machine |
 | `ALLOW_SHELL_JOBS` | `false` | Set to `true` to allow shell jobs. They run commands on this machine, so only enable this when the API is not reachable by others |
 
 ## Project structure

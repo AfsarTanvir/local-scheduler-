@@ -15,8 +15,10 @@ info:
     application answers 404. Jobs made by the admin go to the built-in
     `default` application. Send `Authorization: Bearer <key>`.
 
-    Without `API_KEY`, or with `LOCAL_DEV=true`, a request without the header
-    counts as the admin (for apps that call a local scheduler without a key).
+    Without `API_KEY`, a request without the header counts as the admin. With
+    `API_KEY` and `LOCAL_DEV=true`, a request without the header may only use
+    `POST /schedules` and `DELETE /schedules/{name}` (for apps that call a
+    local scheduler without a key).
     A wrong key is always `401 unauthorized`. `/health` and `/openapi.yaml`
     are always public.
 servers:
