@@ -634,7 +634,7 @@ func TestSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.Jobs != 3 || snap.Paused != 1 {
+	if snap.Jobs != 3 || snap.Paused != 1 || snap.RunningCount != 1 || snap.RetryingCount != 1 {
 		t.Fatalf("counts: %+v", snap)
 	}
 	if len(snap.Running) != 1 || snap.Running[0].JobName != "busy" || snap.Running[0].App != "default" {
@@ -648,5 +648,19 @@ func TestSnapshot(t *testing.T) {
 	}
 	if snap, _ := s.Snapshot(999, 10); snap.Jobs != 0 || len(snap.Running) != 0 || len(snap.Next) != 0 {
 		t.Fatalf("other app: %+v", snap)
+	}
+}
+
+func TestSnapshotCapsLists(t *testing.T) {
+	s, _ := openTemp(t)
+	j := addSpec(t, s, func(*job.Spec) {})
+	for range snapshotListMax + 5 {
+		if _, err := s.StartRun(j.ID, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap, err := s.Snapshot(0, 10)
+	if err != nil || snap.RunningCount != snapshotListMax+5 || len(snap.Running) != snapshotListMax {
+		t.Fatalf("count %d, listed %d, %v", snap.RunningCount, len(snap.Running), err)
 	}
 }
