@@ -21,6 +21,7 @@ func keyedServer(t *testing.T, localDev bool) func(method, path, key, body strin
 	return func(method, path, key, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.RemoteAddr = "127.0.0.1:4000" // this machine, like a local app
 		if key != "" {
 			req.Header.Set("Authorization", "Bearer "+key)
 		}
@@ -147,10 +148,34 @@ func TestRevokedAndDeletedKeys(t *testing.T) {
 	}
 }
 
-func TestLocalDevLetsKeylessRequestsIn(t *testing.T) {
+func TestLocalDevLetsKeylessSchedulesIn(t *testing.T) {
 	send := keyedServer(t, true)
-	if rec := send("GET", "/jobs", "", ""); rec.Code != http.StatusOK {
-		t.Fatalf("keyless in local dev: got %d", rec.Code)
+	body := `{"name":"dev-1","fireAt":"2099-01-01T00:00:00Z","url":"http://a.b"}`
+	if rec := send("POST", "/schedules", "", body); rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+		t.Fatalf("keyless schedule in local dev: got %d %s", rec.Code, rec.Body)
+	}
+	if rec := send("DELETE", "/schedules/dev-1", "", ""); rec.Code >= 300 {
+		t.Fatalf("keyless schedule delete in local dev: got %d", rec.Code)
+	}
+	// From another machine even schedules need a key.
+	st := openStore(t)
+	srv := New(st, scheduler.New(st, fakeRun), false, "admin")
+	srv.LocalDev = true
+	req := httptest.NewRequest("POST", "/schedules", strings.NewReader(body))
+	req.RemoteAddr = "192.168.0.50:4000"
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("keyless schedule from the network: got %d", rec.Code)
+	}
+	// Everything else still needs a key or a login.
+	for _, path := range []string{"/jobs", "/applications", "/users", "/me", "/stats", "/audit"} {
+		if rec := send("GET", path, "", ""); rec.Code != http.StatusUnauthorized {
+			t.Fatalf("keyless GET %s in local dev: got %d", path, rec.Code)
+		}
+	}
+	if rec := send("POST", "/jobs", "", `{"name":"x","runAt":"2099-01-01T00:00:00Z","type":"http","http":{"url":"http://a.b"}}`); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("keyless POST /jobs in local dev: got %d", rec.Code)
 	}
 	if rec := send("GET", "/jobs", "wrong", ""); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("wrong key in local dev: got %d", rec.Code)
