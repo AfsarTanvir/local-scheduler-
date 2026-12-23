@@ -174,3 +174,44 @@ func (s *SQLite) Audit(f AuditFilter) ([]AuditEntry, error) {
 	}
 	return list, rows.Err()
 }
+
+// ClearFilter picks finished runs to delete. Zero values mean "any". Runs in
+// progress or waiting to retry are never deleted. Usage counts (run_stats)
+// are kept.
+type ClearFilter struct {
+	AppID  int64
+	JobID  string
+	Status job.Status // success or failed; empty for both
+	Before time.Time  // started before; zero for all
+}
+
+// ClearRuns deletes the runs f picks, in batches so other writers are not
+// held up, and returns how many.
+func (s *SQLite) ClearRuns(f ClearFilter) (int64, error) {
+	w := where{parts: []string{"r.status IN ('success', 'failed')"}}
+	if f.AppID != 0 {
+		w.add("j.application_id = ?", f.AppID)
+	}
+	if f.JobID != "" {
+		w.add("r.job_id = ?", f.JobID)
+	}
+	if f.Status != "" {
+		w.add("r.status = ?", f.Status)
+	}
+	if !f.Before.IsZero() {
+		w.add("r.started_at < ?", formatTime(f.Before))
+	}
+	q := `DELETE FROM runs WHERE id IN (SELECT r.id FROM runs r JOIN jobs j ON j.id = r.job_id` + w.String() + ` LIMIT 1000)`
+	var total int64
+	for {
+		res, err := s.db.Exec(q, w.args...)
+		if err != nil {
+			return total, err
+		}
+		n, _ := res.RowsAffected()
+		total += n
+		if n < 1000 {
+			return total, nil
+		}
+	}
+}

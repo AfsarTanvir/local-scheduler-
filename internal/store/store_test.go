@@ -664,3 +664,40 @@ func TestSnapshotCapsLists(t *testing.T) {
 		t.Fatalf("count %d, listed %d, %v", snap.RunningCount, len(snap.Running), err)
 	}
 }
+
+func TestClearRuns(t *testing.T) {
+	s, _ := openTemp(t)
+	base := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
+	a := addSpec(t, s, func(sp *job.Spec) { sp.Name = "a" })
+	b := addSpec(t, s, func(sp *job.Spec) { sp.Name = "b" })
+	for i := range 3 {
+		at := base.Add(time.Duration(i) * time.Hour)
+		finishOne(t, s, a, at, job.StatusFailed, 1, 10)
+		finishOne(t, s, a, at, job.StatusSuccess, 1, 10)
+		finishOne(t, s, b, at, job.StatusSuccess, 1, 10)
+	}
+	running, _ := s.StartRun(a.ID, base)
+	count := func(id string) int { runs, _ := s.Runs(id, 100); return len(runs) }
+
+	// Failed runs of a, before the last hour.
+	if n, err := s.ClearRuns(ClearFilter{JobID: a.ID, Status: job.StatusFailed, Before: base.Add(2 * time.Hour)}); err != nil || n != 2 {
+		t.Fatalf("failed before: %d %v", n, err)
+	}
+	if count(a.ID) != 5 || count(b.ID) != 3 { // a: 1 failed + 3 success + the running one
+		t.Fatalf("left: a %d b %d", count(a.ID), count(b.ID))
+	}
+	// Everything finished; the running run stays, and usage counts too.
+	if n, _ := s.ClearRuns(ClearFilter{}); n != 7 {
+		t.Fatalf("all: %d", n)
+	}
+	runs, _ := s.Runs(a.ID, 10)
+	if len(runs) != 1 || runs[0].ID != running || count(b.ID) != 0 {
+		t.Fatalf("running run must stay: %+v", runs)
+	}
+	if rows, _ := s.Stats(StatsFilter{}); rows[0].Runs != 9 {
+		t.Fatalf("usage was cleared: %+v", rows)
+	}
+	if n, _ := s.ClearRuns(ClearFilter{AppID: 999}); n != 0 {
+		t.Fatalf("other app: %d", n)
+	}
+}

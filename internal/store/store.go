@@ -81,6 +81,8 @@ type Store interface {
 	// rows older than statsBefore, at most batch rows per statement so the
 	// database is never locked for long. It returns how many rows it deleted.
 	Cleanup(runsBefore, statsBefore time.Time, batch int) (int64, error)
+	// ClearRuns deletes finished runs on request; see ClearFilter.
+	ClearRuns(f ClearFilter) (int64, error)
 	// RecoverInterrupted marks runs left "running" by a crash as failed
 	// and frees their jobs. Call it before the scheduler starts.
 	RecoverInterrupted(now time.Time) (int, error)
