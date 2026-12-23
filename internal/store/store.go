@@ -21,6 +21,7 @@ import (
 
 var (
 	ErrNotFound  = errors.New("job not found")
+	ErrLocked    = errors.New("database is locked")
 	ErrCodeTaken = errors.New("another job of this application already has this code")
 )
 
@@ -91,7 +92,8 @@ type Store interface {
 
 // SQLite is a Store in a SQLite database file.
 type SQLite struct {
-	db *sql.DB
+	db   *sql.DB
+	lock *os.File // held while open: one scheduler per database file
 }
 
 // Open opens the database file at path, creating it if needed, and brings
@@ -100,12 +102,17 @@ func Open(path string) (*SQLite, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
+	lock, err := lockFile(path)
+	if err != nil {
+		return nil, err
+	}
 	// busy_timeout: wait up to 5 s instead of failing when another process
 	//               (for example the sqlite3 CLI) is holding a lock.
 	// journal_mode=WAL: readers do not block the writer, and the reverse.
 	// foreign_keys: SQLite only enforces REFERENCES (and ON DELETE CASCADE) when this is on.
 	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
 	if err != nil {
+		lock.Close()
 		return nil, err
 	}
 	// SQLite allows one writer at a time. With a single connection every
@@ -115,13 +122,16 @@ func Open(path string) (*SQLite, error) {
 
 	if err := migrate(db); err != nil {
 		db.Close()
+		lock.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
-	return &SQLite{db: db}, nil
+	return &SQLite{db: db, lock: lock}, nil
 }
 
 func (s *SQLite) Close() error {
-	return s.db.Close()
+	err := s.db.Close()
+	s.lock.Close() // releases the lock
+	return err
 }
 
 // Add saves a new job.

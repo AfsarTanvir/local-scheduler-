@@ -563,3 +563,16 @@ func TestCleanup(t *testing.T) {
 		t.Fatalf("deleted %d rows, stats left %+v", n, stats)
 	}
 }
+
+func TestSecondOpenIsRefused(t *testing.T) {
+	s, path := openTemp(t)
+	if _, err := Open(path); !errors.Is(err, ErrLocked) {
+		t.Fatalf("second open: want ErrLocked, got %v", err)
+	}
+	s.Close()
+	again, err := Open(path)
+	if err != nil {
+		t.Fatalf("open after close: %v", err)
+	}
+	again.Close()
+}
