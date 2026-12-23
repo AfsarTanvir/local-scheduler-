@@ -10,6 +10,7 @@ import (
 var (
 	ErrUserNotFound = errors.New("user not found")
 	ErrUserExists   = errors.New("a user with this email already exists")
+	ErrLastOwner    = errors.New("this is the last active owner; make someone else an owner first")
 )
 
 // User is a person who logs in to the dashboard. An owner can change
@@ -29,7 +30,12 @@ type Users interface {
 	UserByEmail(email string) (User, error)
 	ListUsers() ([]User, error)
 	// DisableUser stops a user from logging in and ends their sessions.
+	// It refuses (ErrLastOwner) to disable the last active owner.
 	DisableUser(id int64, now time.Time) error
+	// SetRole makes a user an owner or a viewer. It refuses (ErrLastOwner)
+	// to make the last active owner a viewer. Sessions stay: the role is
+	// read again on every request.
+	SetRole(id int64, role string) error
 	// SetPassword changes a user's password hash and ends their sessions.
 	SetPassword(id int64, hash string) error
 	CreateSession(tokenHash []byte, userID int64, expires time.Time) error
@@ -91,20 +97,64 @@ func (s *SQLite) ListUsers() ([]User, error) {
 }
 
 func (s *SQLite) DisableUser(id int64, now time.Time) error {
-	return s.changeUser(id, `UPDATE users SET disabled_at = coalesce(disabled_at, ?) WHERE id = ?`, formatTime(now), id)
+	return s.changeUser(id, true, `UPDATE users SET disabled_at = coalesce(disabled_at, ?) WHERE id = ?`, formatTime(now), id)
 }
 
-func (s *SQLite) SetPassword(id int64, hash string) error {
-	return s.changeUser(id, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
-}
-
-// changeUser runs an update of one user and ends the user's sessions.
-func (s *SQLite) changeUser(id int64, query string, args ...any) error {
+func (s *SQLite) SetRole(id int64, role string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if role != "owner" {
+		if err := checkNotLastOwner(tx, id); err != nil {
+			return err
+		}
+	}
+	res, err := tx.Exec(`UPDATE users SET role = ? WHERE id = ?`, role, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrUserNotFound
+	}
+	return tx.Commit()
+}
+
+// checkNotLastOwner returns ErrLastOwner if user id is the only active
+// owner. Run it in the same transaction as the change it guards.
+func checkNotLastOwner(tx *sql.Tx, id int64) error {
+	var isOwner, others int
+	err := tx.QueryRow(`SELECT
+		coalesce(sum(id = ?), 0),
+		coalesce(sum(id != ?), 0)
+		FROM users WHERE role = 'owner' AND disabled_at IS NULL`, id, id).Scan(&isOwner, &others)
+	if err != nil {
+		return err
+	}
+	if isOwner == 1 && others == 0 {
+		return ErrLastOwner
+	}
+	return nil
+}
+
+func (s *SQLite) SetPassword(id int64, hash string) error {
+	return s.changeUser(id, false, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
+}
+
+// changeUser runs an update of one user and ends the user's sessions.
+// With keepOwner it first refuses to change the last active owner.
+func (s *SQLite) changeUser(id int64, keepOwner bool, query string, args ...any) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if keepOwner {
+		if err := checkNotLastOwner(tx, id); err != nil {
+			return err
+		}
+	}
 	res, err := tx.Exec(query, args...)
 	if err != nil {
 		return err

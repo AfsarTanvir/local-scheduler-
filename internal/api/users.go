@@ -231,6 +231,28 @@ func (s *Server) disableUser(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// setRole makes a user an owner or a viewer. The last active owner cannot
+// be made a viewer, so the dashboard always keeps someone who can manage it.
+func (s *Server) setRole(w http.ResponseWriter, r *http.Request) {
+	id, ok := userID(w, r)
+	if !ok {
+		return
+	}
+	var req struct{ Role string }
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Role != "owner" && req.Role != "viewer" {
+		writeError(w, http.StatusBadRequest, "invalid_role", `role must be "owner" or "viewer"`)
+		return
+	}
+	if err := s.store.SetRole(id, req.Role); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // setPassword changes a user's password: an owner for anyone, anyone for themselves.
 func (s *Server) setPassword(w http.ResponseWriter, r *http.Request) {
 	id, ok := userID(w, r)

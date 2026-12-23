@@ -112,6 +112,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /users", admin(s.listUsers))
 	mux.HandleFunc("POST /users", owner(s.createUser))
 	mux.HandleFunc("POST /users/{id}/disable", owner(s.disableUser))
+	mux.HandleFunc("POST /users/{id}/role", owner(s.setRole))
 	mux.HandleFunc("POST /users/{id}/password", s.requireKey(s.setPassword))
 
 	// Whoever is calling: lets an app check its key and see its application.

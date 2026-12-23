@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -182,5 +183,57 @@ func TestLoginRateLimit(t *testing.T) {
 	}
 	if rec := b.send("POST", "/login", `{"email":"owner@example.com","password":"correct horse battery"}`, false); rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("after %d tries: %d", loginsPerMinute, rec.Code)
+	}
+}
+
+func TestChangeRole(t *testing.T) {
+	h, _ := usersServer(t)
+	owner := &browser{t: t, h: h}
+	owner.send("POST", "/login", `{"email":"owner@example.com","password":"correct horse battery"}`, false)
+	rec := owner.send("POST", "/users", `{"email":"v@example.com","password":"viewer password 1","role":"viewer"}`, true)
+	var v struct{ ID int64 }
+	json.Unmarshal(rec.Body.Bytes(), &v)
+	vid := strconv.FormatInt(v.ID, 10)
+
+	viewer := &browser{t: t, h: h}
+	viewer.send("POST", "/login", `{"email":"v@example.com","password":"viewer password 1"}`, false)
+	// A viewer cannot promote itself.
+	if rec := viewer.send("POST", "/users/"+vid+"/role", `{"role":"owner"}`, true); rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer promotes itself: %d", rec.Code)
+	}
+	if rec := owner.send("POST", "/users/"+vid+"/role", `{"role":"admin"}`, true); rec.Code != http.StatusBadRequest || errorCode(t, rec) != "invalid_role" {
+		t.Fatalf("bad role: %d %s", rec.Code, rec.Body)
+	}
+	if rec := owner.send("POST", "/users/"+vid+"/role", `{"role":"owner"}`, true); rec.Code != http.StatusNoContent {
+		t.Fatalf("promote: %d %s", rec.Code, rec.Body)
+	}
+	// The new role applies to the session it already has.
+	if rec := viewer.send("POST", "/applications", `{"name":"made-by-promoted"}`, true); rec.Code != http.StatusCreated {
+		t.Fatalf("promoted user changes something: %d %s", rec.Code, rec.Body)
+	}
+	// Two owners: one may step down. Then the other is the last one.
+	if rec := viewer.send("POST", "/users/1/role", `{"role":"viewer"}`, true); rec.Code != http.StatusNoContent {
+		t.Fatalf("demote first owner: %d %s", rec.Code, rec.Body)
+	}
+	if rec := owner.send("POST", "/users/"+vid+"/role", `{"role":"viewer"}`, true); rec.Code != http.StatusForbidden {
+		t.Fatalf("demoted owner still changes roles: %d", rec.Code)
+	}
+	if rec := viewer.send("POST", "/users/"+vid+"/role", `{"role":"viewer"}`, true); rec.Code != http.StatusConflict || errorCode(t, rec) != "last_owner" {
+		t.Fatalf("last owner steps down: %d %s", rec.Code, rec.Body)
+	}
+	// The admin key cannot disable the last owner either.
+	req := httptest.NewRequest("POST", "/users/"+vid+"/disable", nil)
+	req.Header.Set("Authorization", "Bearer admin")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("admin disables last owner: %d %s", rec.Code, rec.Body)
+	}
+	if rec := viewer.send("POST", "/users/999/role", `{"role":"owner"}`, true); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing user: %d", rec.Code)
+	}
+	// The change is in the audit log.
+	if rec := viewer.send("GET", "/audit?limit=50", "", false); !strings.Contains(rec.Body.String(), "/users/{id}/role") {
+		t.Fatalf("role change not audited: %s", rec.Body)
 	}
 }
