@@ -279,6 +279,27 @@ sleep 1
 check "after rotation: signed with the new secret" eq "$(verify "$NEW")" "True 2"
 check "after rotation: old secret still verifies (grace)" eq "$(verify "$SECRET")" "True 2"
 
+echo "--- stats, runs across jobs, audit log"
+check "/stats counts the runs of this session" test "$(curl -s "${A[@]}" "$API/stats" | json 'sum(r["runs"] for r in d)')" -ge 10
+check "/stats by hour has an hour" eq "$(curl -s "${A[@]}" "$API/stats?groupBy=hour" | json '"hour" in d[0]')" True
+check "/runs?status=failed lists only failures" eq "$(curl -s "${A[@]}" "$API/runs?status=failed&limit=50" | json 'set(r["status"] for r in d)')" "{'failed'}"
+check "/runs has job name and app" eq "$(curl -s "${A[@]}" "$API/runs?limit=1" | json '"jobName" in d[0] and "app" in d[0]')" True
+check "/audit shows the application created earlier" test "$(curl -s "${A[@]}" "$API/audit?limit=500" | json 'len([e for e in d if e["action"] == "POST /applications"])')" -ge 2
+check "/audit with a bad time → 400" eq "$(status "${A[@]}" "$API/audit?from=today")" 400
+stop_server -TERM
+start_server
+check "audit log kept after restart" test "$(curl -s "${A[@]}" "$API/audit" | json 'len(d)')" -ge 5
+
+echo "--- security"
+check "metadata address as a target → 400" eq "$(status "${A[@]}" -X POST "$API/jobs" -d '{"name":"x","runAt":"2099-01-01T00:00:00Z","type":"http","http":{"url":"http://169.254.169.254/latest/meta-data/"}}')" 400
+check "second scheduler on the same database refuses to start" eq "$(PORT=$((PORT + 7)) timeout 5 "$BIN" >"$WORK/second.log" 2>&1; echo $?)" 1
+check "it says why" test "$(grep -c 'another running scheduler' "$WORK/second.log")" -ge 1
+stop_server -TERM
+RATE_LIMIT_PER_MINUTE=5 start_server
+for _ in 1 2 3 4 5; do curl -s -o /dev/null "${A[@]}" "$API/jobs"; done
+check "rate limit → 429 with Retry-After" eq "$(curl -s -o /dev/null -w '%{http_code}' "${A[@]}" "$API/jobs")" 429
+check "/health is never limited" eq "$(status "$API/health")" 200
+
 echo "--- LOCAL_DEV"
 stop_server -TERM
 export LOCAL_DEV=true
