@@ -108,14 +108,27 @@ paths:
         - name: app
           in: query
           schema: { type: string }
+        - name: limit
+          in: query
+          description: Page size. Without it, every job is returned.
+          schema: { type: integer, minimum: 1, maximum: 500 }
+        - name: after
+          in: query
+          description: Start after this job id; pass the X-Next-After header of the previous page
+          schema: { type: string }
       responses:
         "200":
-          description: All jobs
+          description: All jobs, or one page of them
+          headers:
+            X-Next-After:
+              description: Only when there are more jobs; the id to pass as `after` for the next page
+              schema: { type: string }
           content:
             application/json:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/Job" }
+        "400": { $ref: "#/components/responses/Error" }
 
   /codes/{code}:
     parameters:
@@ -379,10 +392,37 @@ paths:
     post:
       operationId: disableUser
       summary: Disable a user and end their sessions (admin key or owner)
+      description: The last active owner cannot be disabled (409 last_owner).
       responses:
         "204": { description: Disabled }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /users/{id}/role:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: setUserRole
+      summary: Make a user an owner or a viewer (admin key or owner)
+      description: |
+        Applies at once, also to the user's open sessions. The last active
+        owner cannot be made a viewer (409 last_owner). Recorded in the audit log.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { type: string, enum: [owner, viewer] }
+      responses:
+        "204": { description: Changed }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
 
   /users/{id}/password:
     parameters:
@@ -559,6 +599,25 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
 
+  /schedule-preview:
+    get:
+      operationId: schedulePreview
+      summary: The next 5 run times of a cron schedule
+      description: Saves nothing. The dashboard shows these before a job is created.
+      parameters:
+        - { name: schedule, in: query, required: true, schema: { type: string, example: "0 9 * * 1-5" } }
+        - { name: timezone, in: query, schema: { type: string, example: Asia/Dhaka } }
+      responses:
+        "200":
+          description: Run times, UTC
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  next: { type: array, items: { type: string, format: date-time } }
+        "400": { $ref: "#/components/responses/Error" }
+
   /jobs/{id}:
     parameters:
       - $ref: "#/components/parameters/JobID"
@@ -571,6 +630,31 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Job" }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: patchJob
+      summary: Change some fields of a job
+      description: |
+        Send only the fields to change, with the same names as for `POST /jobs`.
+        `http` or `shell` replaces the whole target. `schedule` clears `runAt`
+        and `runAt` clears `schedule`. The id, code, application, run history
+        and pause state are kept. The next run moves only when `schedule`,
+        `runAt` or `timezone` changes. A run in progress finishes with the old
+        settings.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/JobSpec" }
+            example: { name: nightly-backup, retries: 5 }
+      responses:
+        "200":
+          description: The changed job
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
     delete:
       operationId: deleteJob

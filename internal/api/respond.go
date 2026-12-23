@@ -34,6 +34,8 @@ func writeStoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, store.ErrUserNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, store.ErrLastOwner):
+		writeError(w, http.StatusConflict, "last_owner", err.Error())
 	case errors.Is(err, store.ErrUserExists):
 		writeError(w, http.StatusConflict, "user_exists", err.Error())
 	case errors.Is(err, store.ErrAppExists):

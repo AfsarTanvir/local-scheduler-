@@ -67,14 +67,21 @@ git -C "$ROOT" archive "$OLD_REF" | tar -x -C "$WORK/old" || exit 1
 echo "--- old version: create jobs and let one run"
 start "$WORK/old-bin"
 # Port 1 refuses connections, so every run fails fast without a fake API.
-TICK=$(curl -s -X POST "$API/jobs" -d '{"name":"tick","schedule":"@every 1s","type":"http","http":{"url":"http://127.0.0.1:1/x"}}' | json 'd["id"]')
+# retries 0, so a failed run does not wait 10 s for a retry; versions from
+# before retries refuse that field, so try again without it.
+TICK=$(curl -s -X POST "$API/jobs" -d '{"name":"tick","schedule":"@every 1s","type":"http","retries":0,"http":{"url":"http://127.0.0.1:1/x"}}' | json 'd.get("id", "")')
+[ -z "$TICK" ] && TICK=$(curl -s -X POST "$API/jobs" -d '{"name":"tick","schedule":"@every 1s","type":"http","http":{"url":"http://127.0.0.1:1/x"}}' | json 'd["id"]')
 ONCE=$(curl -s -X POST "$API/jobs" -d '{"name":"once","runAt":"2030-01-01T09:00:00.123Z","type":"http","http":{"url":"http://127.0.0.1:1/x"}}' | json 'd["id"]')
 PAUSED=$(curl -s -X POST "$API/jobs" -d '{"name":"paused","schedule":"0 2 * * *","type":"http","http":{"url":"http://127.0.0.1:1/x"}}' | json 'd["id"]')
 curl -s -X POST "$API/jobs/$PAUSED/pause" >/dev/null
 sleep 3.5
 stop
+# Text ("2030-...") in old versions, Unix milliseconds in newer ones.
 CREATED_ONCE=$(cd "$WORK" && python3 -c "
-import sqlite3; print(sqlite3.connect('scheduler.db').execute(\"select created_at from jobs where id='$ONCE'\").fetchone()[0])")
+import sqlite3, datetime
+v = sqlite3.connect('scheduler.db').execute(\"select created_at from jobs where id='$ONCE'\").fetchone()[0]
+print(datetime.datetime.fromtimestamp(v / 1000, datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S') if isinstance(v, int) else v)")
+OLD_SCHEMA=$(cd "$WORK" && python3 -c "import sqlite3; print(sqlite3.connect('scheduler.db').execute('pragma user_version').fetchone()[0])")
 OLD_COUNT=$(cd "$WORK" && python3 -c "
 import sqlite3; print(sqlite3.connect('scheduler.db').execute(\"select count(*) from runs where job_id='$TICK'\").fetchone()[0])")
 check "old version recorded runs" test "$OLD_COUNT" -ge 2
@@ -97,12 +104,17 @@ check "no errors in the log" bash -c "! grep -q 'level=ERROR\|ERROR' '$WORK/serv
 stop
 
 echo "--- old version refuses the upgraded database"
-"$WORK/old-bin" >"$WORK/refused.log" 2>&1 &
-P=$!
-sleep 1
-kill "$P" 2>/dev/null
-wait "$P" 2>/dev/null
-check "old binary stops with a clear message" grep -q "newer than this program" "$WORK/refused.log"
+NEW_SCHEMA=$(cd "$WORK" && python3 -c "import sqlite3; print(sqlite3.connect('scheduler.db').execute('pragma user_version').fetchone()[0])")
+if [ "$NEW_SCHEMA" = "$OLD_SCHEMA" ]; then
+	echo "SKIP  same schema ($OLD_SCHEMA) in $OLD_REF and the current code: nothing to refuse"
+else
+	"$WORK/old-bin" >"$WORK/refused.log" 2>&1 &
+	P=$!
+	sleep 1
+	kill "$P" 2>/dev/null
+	wait "$P" 2>/dev/null
+	check "old binary stops with a clear message" grep -q "newer than this program" "$WORK/refused.log"
+fi
 
 echo
 echo "RESULT: $PASS passed, $FAIL failed"

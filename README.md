@@ -161,9 +161,11 @@ print(job["id"], job["nextRunAt"])
 | `GET` | `/health` | Service is up |
 | `GET` | `/openapi.yaml` | Full API description (OpenAPI 3) |
 | `POST` | `/jobs` | Create a job |
-| `GET` | `/jobs` | List jobs |
+| `GET` | `/jobs?limit=&after=` | List jobs, oldest first. With `limit`, one page; the `X-Next-After` header names the `after` for the next |
 | `GET` | `/jobs/{id}` | Get a job and its last run |
 | `GET` | `/jobs/{id}/runs?limit=20` | Run history, newest first (100 kept per job) |
+| `PATCH` | `/jobs/{id}` | Change some fields; the rest stays (see below) |
+| `GET` | `/schedule-preview?schedule=&timezone=` | The next 5 run times of a cron schedule, without saving anything |
 | `DELETE` | `/jobs/{id}` | Delete a job |
 | `POST` | `/jobs/{id}/run` | Run now (in the background) |
 | `POST` | `/jobs/{id}/pause` | Pause |
@@ -177,6 +179,7 @@ print(job["id"], job["nextRunAt"])
 | `POST` | `/login`, `/logout` | Dashboard session (cookie) |
 | `GET`, `POST` | `/users` | List / add dashboard users (owner) |
 | `POST` | `/users/{id}/disable`, `/users/{id}/password` | Disable a user (owner); change a password (owner, or your own) |
+| `POST` | `/users/{id}/role` | Make a user `owner` or `viewer` (owner). The last active owner cannot step down or be disabled |
 | `GET` | `/stats?groupBy=app\|job\|hour&from=&to=&app=&job=` | Usage: runs, failures, retries, total and max time. Kept after runs are deleted |
 | `GET` | `/runs?status=failed&from=&to=&app=&limit=&before=` | Runs across jobs, newest first. Next page: `before=<last id>` |
 | `GET` | `/audit?from=&to=&app=&limit=&before=` | Changes made through the API (every non-GET request, refused ones too), newest first |
@@ -229,6 +232,20 @@ The full description is in [internal/api/openapi.yaml](internal/api/openapi.yaml
 | `retries` | no | How many more times a failed run is tried, 0 to 10. Default 3. Waits 10 s, then 1 min, then 5 min each. A 4xx answer is not retried, except 408, 425 and 429 |
 | `code` | no | Your own unique name for the job, e.g. `invoice:42`: letters, digits and `. _ - :`, up to 128. Lets you find, replace or delete it via `/codes/{code}` without storing the id. A code in use gives `409 code_taken` |
 
+### Changing a job
+
+`PATCH /jobs/{id}` takes only the fields to change, named as in the table above:
+
+```bash
+curl -X PATCH localhost:8080/jobs/<id> -d '{"retries": 5, "schedule": "0 3 * * *"}'
+```
+
+- `http` or `shell` replaces the whole target, so leave out a header to remove it.
+- `schedule` makes the job repeating and clears `runAt`; `runAt` makes it one-time and clears `schedule`.
+- The id, code, application, run history and pause state stay. The next run only moves when
+  `schedule`, `runAt` or `timezone` changes, so renaming a finished one-time job does not run it again.
+- A run in progress finishes with the old settings.
+
 ### Rules
 
 - **Shortest interval:** the scheduler checks for due jobs once a second, so `@every 1s` is
@@ -251,13 +268,20 @@ Why these rules: [docs/decisions/](docs/decisions/).
 ## Dashboard
 
 Open `http://localhost:8080/` (it redirects to `/ui/`). It shows usage and failures per application,
-jobs (run now, pause, resume, delete), runs across jobs, applications with their keys and signing
+jobs (new job, run now, pause, resume, delete), runs across jobs, applications with their keys and signing
 secrets, the audit log and users.
+
+**New job** (owners only) creates an HTTP job in any application. It shows the next 5 run times for
+the cron schedule and timezone before you save, and refuses a body that looks like JSON but does not
+parse. Jobs are usually created by your apps through the API; the form is for one-off and test jobs.
+Like everywhere else, send ids in the body and let the app look the data up.
 
 - Without `API_KEY` it opens without a login, like the API. With `API_KEY` set it always needs a login, `LOCAL_DEV` or not.
 - Otherwise log in. Start the server once with `ADMIN_EMAIL` and `ADMIN_PASSWORD` (12+ characters) to
   create the first owner; that user adds others in the dashboard. Owners can change everything,
-  viewers only look (and cannot see signing secrets).
+  viewers only look (and cannot see signing secrets). An owner changes someone's role on the Users
+  page; it applies at once. There is always at least one active owner: the last one cannot step down
+  or be disabled.
 - Passwords are stored as PBKDF2-SHA256 hashes (600,000 iterations); sessions last 12 hours in an
   `HttpOnly`, `SameSite=Strict` cookie. Logins are limited to 10 a minute per address. Behind a proxy
   that does TLS, set `SECURE_COOKIES=true`.
@@ -400,7 +424,8 @@ go test ./...          # run all tests
 go vet ./...           # static checks
 gofmt -l .             # list badly formatted files (should print nothing)
 ./scripts/e2e/run.sh   # end-to-end test against the real binary (~90 s, needs curl and python3)
-./scripts/e2e/upgrade.sh  # an older version (default: main) writes a database, the current code opens it (~15 s)
+./scripts/e2e/upgrade.sh  # an older version (default: main, or any git ref) writes a database, the current code opens it (~15 s)
+./scripts/e2e/ui.sh    # dashboard in headless Chrome: login, New job form, role change (~20 s, needs node 22+ and Chrome)
 ```
 
 The dashboard's built files are in `internal/ui/dist` and are part of the repository, so

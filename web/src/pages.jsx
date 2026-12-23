@@ -161,12 +161,111 @@ function when(j) {
   return j.schedule ? `${j.schedule}${j.timezone && j.timezone !== 'UTC' ? ' (' + j.timezone + ')' : ''}` : 'once at ' + fmtTime(j.runAt)
 }
 
+// NewJob is the "New job" form. The server checks everything again; the
+// preview shows when a schedule will run, from the server's own cron rules.
+const blankJob = {
+  app: 'default', name: '', code: '', mode: 'repeat', schedule: '*/15 * * * *',
+  timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', runAt: '',
+  method: 'POST', url: '', headers: '', body: '', retries: 3, timeoutSeconds: 30, history: 'all',
+}
+
+function NewJob({ onCreated, onCancel }) {
+  const apps = useApps()
+  const [f, setF] = useState(blankJob)
+  const [preview, setPreview] = useState({ next: [], error: null })
+  const [error, setError] = useState(null)
+  const [saving, setSaving] = useState(false)
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
+
+  useEffect(() => {
+    if (f.mode !== 'repeat') return
+    const t = setTimeout(() => {
+      get('/schedule-preview' + query({ schedule: f.schedule, timezone: f.timezone })).then(
+        (d) => setPreview({ next: d.next, error: null }),
+        (e) => setPreview({ next: [], error: e.message }),
+      )
+    }, 300)
+    return () => clearTimeout(t)
+  }, [f.mode, f.schedule, f.timezone])
+
+  const submit = (e) => {
+    e.preventDefault()
+    setError(null)
+    let headers
+    if (f.headers.trim()) {
+      try { headers = JSON.parse(f.headers) } catch { return setError(new Error('Headers must be a JSON object, e.g. {"X-Token": "..."}')) }
+    }
+    if (f.body.trim() && /^[[{]/.test(f.body.trim())) {
+      try { JSON.parse(f.body) } catch { return setError(new Error('The body looks like JSON but does not parse')) }
+    }
+    const spec = {
+      app: f.app, name: f.name, type: 'http',
+      http: { method: f.method, url: f.url, ...(headers ? { headers } : {}), ...(f.body ? { body: f.body } : {}) },
+      retries: Number(f.retries), timeoutSeconds: Number(f.timeoutSeconds), history: f.history,
+      ...(f.code ? { code: f.code } : {}),
+      ...(f.mode === 'repeat' ? { schedule: f.schedule, timezone: f.timezone } : { runAt: toISO(f.runAt) }),
+    }
+    setSaving(true)
+    post('/jobs', spec).then((j) => { setF(blankJob); onCreated(j) }, setError).finally(() => setSaving(false))
+  }
+
+  return (
+    <form className="card newjob" onSubmit={submit}>
+      <h2>New job</h2>
+      <p className="muted">Send ids in the body, not the data itself: the app looks the data up when the call arrives.</p>
+      <div className="grid">
+        <label>Application
+          <select id="nj-app" value={f.app} onChange={set('app')}>
+            {(apps.length ? apps : [{ name: 'default' }]).map((a) => <option key={a.name}>{a.name}</option>)}
+          </select>
+        </label>
+        <label>Name<input id="nj-name" value={f.name} onChange={set('name')} required placeholder="Send invoice reminders" /></label>
+        <label>Code (optional)<input id="nj-code" value={f.code} onChange={set('code')} placeholder="invoice-reminders" /></label>
+        <label>When
+          <select id="nj-mode" value={f.mode} onChange={set('mode')}><option value="repeat">Repeat (cron)</option><option value="once">Once</option></select>
+        </label>
+        {f.mode === 'repeat' ? (
+          <>
+            <label>Schedule (cron)<input id="nj-schedule" className="mono" value={f.schedule} onChange={set('schedule')} required /></label>
+            <label>Timezone<input id="nj-tz" value={f.timezone} onChange={set('timezone')} placeholder="Asia/Dhaka" /></label>
+          </>
+        ) : (
+          <label>Run at<input id="nj-runat" type="datetime-local" value={f.runAt} onChange={set('runAt')} required /></label>
+        )}
+        <label>Method
+          <select id="nj-method" value={f.method} onChange={set('method')}>{['POST', 'GET', 'PUT', 'PATCH', 'DELETE'].map((m) => <option key={m}>{m}</option>)}</select>
+        </label>
+        <label className="wide">URL<input id="nj-url" type="url" value={f.url} onChange={set('url')} required placeholder="https://app.example.com/hooks/scheduled" /></label>
+        <label className="wide">Headers (JSON, optional)<input id="nj-headers" className="mono" value={f.headers} onChange={set('headers')} placeholder='{"X-Token": "..."}' /></label>
+        <label className="wide">Body (optional)<textarea id="nj-body" className="mono" rows="3" value={f.body} onChange={set('body')} placeholder='{"invoiceId": 42}' /></label>
+        <label>Retries (0–10)<input id="nj-retries" type="number" min="0" max="10" value={f.retries} onChange={set('retries')} /></label>
+        <label>Timeout (s)<input id="nj-timeout" type="number" min="1" max="3600" value={f.timeoutSeconds} onChange={set('timeoutSeconds')} /></label>
+        <label>Keep runs
+          <select id="nj-history" value={f.history} onChange={set('history')}><option value="all">all</option><option value="failures">failures only</option><option value="none">none</option></select>
+        </label>
+      </div>
+      <div className="preview">
+        <b>Next runs</b>
+        {f.mode === 'once'
+          ? <span>{f.runAt ? fmtTime(toISO(f.runAt)) : '—'}</span>
+          : preview.error ? <span className="error">{preview.error}</span> : <ol>{preview.next.map((t) => <li key={t}>{fmtTime(t)}</li>)}</ol>}
+      </div>
+      <Problem error={error} />
+      <div className="rowactions">
+        <button type="submit" disabled={saving || (f.mode === 'repeat' && !!preview.error)}>{saving ? 'Saving…' : 'Create job'}</button>
+        <button type="button" onClick={onCancel}>Cancel</button>
+      </div>
+    </form>
+  )
+}
+
 export function Jobs({ canEdit }) {
   const [app, setApp] = useState('')
   const [search, setSearch] = useState('')
   const jobs = useLoad(() => get('/jobs' + query({ app })), [app])
   const [error, setError] = useState(null)
   const act = (fn) => fn().then(jobs.reload, setError)
+  const [creating, setCreating] = useState(false)
   const list = (jobs.data ?? []).filter((j) => !search || (j.name + ' ' + (j.code ?? '')).toLowerCase().includes(search.toLowerCase()))
 
   return (
@@ -175,7 +274,9 @@ export function Jobs({ canEdit }) {
       <div className="filters">
         <AppFilter value={app} onChange={setApp} />
         <label>Search<input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="name or code" /></label>
+        {canEdit && !creating && <button type="button" onClick={() => setCreating(true)}>New job</button>}
       </div>
+      {canEdit && creating && <NewJob onCreated={() => { setCreating(false); jobs.reload() }} onCancel={() => setCreating(false)} />}
       <Problem error={jobs.error || error} />
       <table className="card">
         <thead><tr><th>Name</th><th>Application</th><th>Code</th><th>When</th><th>Next run</th><th>Last run</th>{canEdit && <th />}</tr></thead>
@@ -459,6 +560,15 @@ export function Users({ me, canEdit }) {
     setError(null)
     post('/users', form).then(() => { setForm({ email: '', password: '', role: 'viewer' }); users.reload() }, setError)
   }
+  const setRole = (u, role) => {
+    const self = u.id === me.user?.id
+    const warn = role === 'owner'
+      ? `Make ${u.email} an owner? Owners can change everything, including keys, signing secrets and users.`
+      : self ? 'Make yourself a viewer? You will no longer be able to change anything.' : `Make ${u.email} a viewer?`
+    if (!confirm(warn)) return
+    setError(null)
+    post(`/users/${u.id}/role`, { role }).then(() => { setDone(`${u.email} is now ${role === 'owner' ? 'an owner' : 'a viewer'}.`); users.reload() }, setError)
+  }
   const changeOwn = (e) => {
     e.preventDefault()
     post(`/users/${me.user.id}/password`, { password: pw }).then(() => { setDone('Password changed. Log in again.'); setPw('') }, setError)
@@ -473,7 +583,15 @@ export function Users({ me, canEdit }) {
         <tbody>
           {(users.data ?? []).map((u) => (
             <tr key={u.id} className={u.disabledAt ? 'paused' : ''}>
-              <td>{u.email}</td><td>{u.role}</td><td>{fmtTime(u.createdAt)}</td>
+              <td>{u.email}</td>
+              <td>
+                {canEdit && !u.disabledAt ? (
+                  <select aria-label={`Role of ${u.email}`} value={u.role} onChange={(e) => setRole(u, e.target.value)}>
+                    <option>viewer</option><option>owner</option>
+                  </select>
+                ) : u.role}
+              </td>
+              <td>{fmtTime(u.createdAt)}</td>
               <td>{u.disabledAt ? 'disabled' : 'active'}</td>
               {canEdit && <td>{!u.disabledAt && u.id !== me.user?.id && <button className="danger" onClick={() => confirm(`Disable ${u.email}?`) && post(`/users/${u.id}/disable`).then(users.reload, setError)}>Disable</button>}</td>}
             </tr>
