@@ -488,7 +488,7 @@ func addSpec(t *testing.T, s *SQLite, mod func(*job.Spec)) job.Job {
 	return j
 }
 
-func TestHistorySettingAndFailStreak(t *testing.T) {
+func TestHistorySettingAndStats(t *testing.T) {
 	s, _ := openTemp(t)
 	base := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
 	all := addSpec(t, s, func(*job.Spec) {})
@@ -513,5 +513,53 @@ func TestHistorySettingAndFailStreak(t *testing.T) {
 	finishOne(t, s, all, base.Add(2*time.Hour), job.StatusSuccess, 1, 10)
 	if got, _ := s.Get(all.ID); got.FailStreak != 0 {
 		t.Fatalf("success should reset the streak, got %d", got.FailStreak)
+	}
+
+	// Stats count every run, kept in the history or not.
+	rows, err := s.Stats(StatsFilter{GroupBy: "app"})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("stats: %+v %v", rows, err)
+	}
+	if r := rows[0]; r.App != "default" || r.Runs != 10 || r.Failures != 6 || r.Retries != 6 || r.MaxMs != 300 || r.TotalMs != 3*450+10 {
+		t.Fatalf("totals: %+v", r)
+	}
+	hours, _ := s.Stats(StatsFilter{GroupBy: "hour", From: base, To: base.Add(time.Hour)})
+	if len(hours) != 1 || hours[0].Runs != 6 || !hours[0].Hour.Equal(base) {
+		t.Fatalf("first hour: %+v", hours)
+	}
+	jobs, _ := s.Stats(StatsFilter{GroupBy: "job", JobID: none.ID})
+	if len(jobs) != 1 || jobs[0].Runs != 3 || jobs[0].JobID != none.ID {
+		t.Fatalf("one job: %+v", jobs)
+	}
+	// Usage stays after the job is deleted.
+	s.Delete(none.ID)
+	if rows, _ := s.Stats(StatsFilter{}); rows[0].Runs != 10 {
+		t.Fatalf("after delete: %+v", rows)
+	}
+	if _, err := s.Stats(StatsFilter{GroupBy: "nope"}); err == nil {
+		t.Fatal("bad grouping accepted")
+	}
+}
+
+func TestCleanup(t *testing.T) {
+	s, _ := openTemp(t)
+	j := addSpec(t, s, func(*job.Spec) {})
+	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := range 5 {
+		finishOne(t, s, j, old.Add(time.Duration(i)*time.Minute), job.StatusSuccess, 1, 1)
+	}
+	recent := finishOne(t, s, j, old.AddDate(0, 2, 0), job.StatusSuccess, 1, 1)
+	running, _ := s.StartRun(j.ID, old) // old but unfinished: kept
+	n, err := s.Cleanup(old.AddDate(0, 1, 0), old.Add(30*time.Minute), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, _ := s.Runs(j.ID, 100)
+	if len(runs) != 2 || runs[0].ID != running || runs[1].ID != recent {
+		t.Fatalf("left %+v", runs)
+	}
+	stats, _ := s.Stats(StatsFilter{GroupBy: "hour"})
+	if n != 5+1 || len(stats) != 1 {
+		t.Fatalf("deleted %d rows, stats left %+v", n, stats)
 	}
 }

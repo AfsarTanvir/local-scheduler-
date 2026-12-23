@@ -72,13 +72,20 @@ type Store interface {
 	// ClaimRetry marks a waiting run as running again. It reports false
 	// if the run is no longer waiting (deleted, or claimed already).
 	ClaimRetry(runID int64) (bool, error)
+	// Stats sums hourly usage; see StatsFilter.
+	Stats(f StatsFilter) ([]StatRow, error)
+	// Cleanup deletes finished runs that started before runsBefore and usage
+	// rows older than statsBefore, at most batch rows per statement so the
+	// database is never locked for long. It returns how many rows it deleted.
+	Cleanup(runsBefore, statsBefore time.Time, batch int) (int64, error)
 	// RecoverInterrupted marks runs left "running" by a crash as failed
 	// and frees their jobs. Call it before the scheduler starts.
 	RecoverInterrupted(now time.Time) (int, error)
 	// Runs returns up to limit runs of a job, newest first.
 	Runs(jobID string, limit int) ([]job.Run, error)
 
-	Apps // applications and their API keys; see apps.go
+	Apps    // applications and their API keys; see apps.go
+	History // runs across jobs and the audit log; see history.go
 	Close() error
 }
 
@@ -418,6 +425,34 @@ func (s *SQLite) ClaimRetry(runID int64) (bool, error) {
 	}
 	n, err := res.RowsAffected()
 	return n == 1, err
+}
+
+func (s *SQLite) Cleanup(runsBefore, statsBefore time.Time, batch int) (int64, error) {
+	var total int64
+	for _, q := range []struct {
+		sql    string
+		before time.Time
+	}{
+		{`DELETE FROM runs WHERE id IN (SELECT id FROM runs WHERE started_at < ?
+			AND status IN ('success', 'failed') LIMIT ?)`, runsBefore},
+		// run_stats has no rowid; its key is (application_id, hour, job_id).
+		// This scans the table, once a day: fine at its size (see the plan).
+		{`DELETE FROM run_stats WHERE (application_id, hour, job_id) IN (
+			SELECT application_id, hour, job_id FROM run_stats WHERE hour < ? LIMIT ?)`, statsBefore},
+	} {
+		for {
+			res, err := s.db.Exec(q.sql, formatTime(q.before), batch)
+			if err != nil {
+				return total, err
+			}
+			n, _ := res.RowsAffected()
+			total += n
+			if n < int64(batch) {
+				break
+			}
+		}
+	}
+	return total, nil
 }
 
 // nullInt stores 0 as NULL.

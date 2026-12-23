@@ -158,6 +158,22 @@ var migrations = []string{
 		max_ms         INTEGER NOT NULL,
 		PRIMARY KEY (application_id, hour, job_id)
 	) WITHOUT ROWID;`,
+
+	// 9: audit log: who changed what. Never read by the scheduler itself.
+	// application_id has no foreign key, so entries stay after an
+	// application is deleted (the deletion itself is one of them).
+	`CREATE TABLE audit_log (
+		id             INTEGER PRIMARY KEY,
+		at             INTEGER NOT NULL,
+		application_id INTEGER,             -- the application the change was about
+		key_id         INTEGER,             -- NULL for the admin key or keyless local dev
+		actor          TEXT NOT NULL,       -- "admin", "local-dev" or "key:<prefix>"
+		action         TEXT NOT NULL,       -- "POST /jobs", "DELETE /applications/{app}", ...
+		target         TEXT NOT NULL,       -- the path, e.g. /jobs/9f2c...
+		status         INTEGER NOT NULL     -- HTTP status of the answer
+	);
+	CREATE INDEX audit_app_at ON audit_log (application_id, at); -- one application, from/to
+	CREATE INDEX audit_at ON audit_log (at);                     -- all applications, from/to`,
 }
 
 // ms returns SQL that converts a time stored as text by migrations 1 and 2
