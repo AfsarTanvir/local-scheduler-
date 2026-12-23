@@ -1,19 +1,26 @@
-import { Fragment, useCallback, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { del, fmtMs, fmtTime, get, post, query, toISO } from './api.js'
 import { HourlyRuns } from './chart.jsx'
 
 // useLoad runs fn now and again when deps change; reload() runs it again.
+// Only the latest load may set the state: an older, slower one would
+// otherwise show data for settings that are no longer selected.
 function useLoad(fn, deps) {
   const [state, setState] = useState({ data: null, error: null, loading: true })
+  const latest = useRef(0)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const load = useCallback(() => {
+    const n = ++latest.current
     setState((s) => ({ ...s, loading: true }))
     fn().then(
-      (data) => setState({ data, error: null, loading: false }),
-      (error) => setState({ data: null, error, loading: false }),
+      (data) => n === latest.current && setState({ data, error: null, loading: false }),
+      (error) => n === latest.current && setState({ data: null, error, loading: false }),
     )
   }, deps)
-  useEffect(load, [load])
+  useEffect(() => {
+    load()
+    return () => { latest.current++ } // answers after unmount or a deps change are dropped
+  }, [load])
   return { ...state, reload: load }
 }
 
