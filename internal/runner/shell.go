@@ -14,6 +14,7 @@ import (
 // A non-zero exit code is a failure.
 func runShell(ctx context.Context, t *job.ShellTarget) (string, error) {
 	cmd := shellCommand(ctx, t.Command)
+	killGroup(cmd)
 
 	// Keep only the start of the output while the command runs. Collecting
 	// all of it first would let a command that prints a lot use up the
