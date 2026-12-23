@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { get, post } from './api.js'
 import { Overview, Jobs, JobDetail, Failures, Apps, Audit, Users, Login } from './pages.jsx'
+import { Assistant } from './assistant.jsx'
 
 // Pages live in the URL hash (#/jobs, #/jobs/<id>), so the server only
 // has to serve index.html.
@@ -56,6 +57,9 @@ export default function App() {
     case 'users':
       body = <Users me={me} canEdit={canEdit} />
       break
+    case 'assistant':
+      body = <Assistant />
+      break
     default:
       body = <Overview />
   }
@@ -64,7 +68,7 @@ export default function App() {
     <div className="layout">
       <nav className="side">
         <div className="brand">local-scheduler</div>
-        {NAV.map(([path, label]) => (
+        {[...NAV, ...(me.assistant ? [['assistant', 'Assistant']] : [])].map(([path, label]) => (
           <a key={path} href={'#/' + path} className={page === path || (!page && !path) ? 'active' : ''}>
             {label}
           </a>

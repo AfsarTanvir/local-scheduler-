@@ -133,7 +133,7 @@ export function Overview() {
       </div>
       <div className="tiles">
         <Tile label="Jobs" value={now.jobs} sub={`${now.paused} paused`} />
-        <Tile label="Running now" value={now.running.length} sub={`${now.retrying.length} waiting to retry`} />
+        <Tile label="Running now" value={now.runningCount} sub={`${now.retryingCount} waiting to retry`} />
         <Tile label={'Runs, ' + label} value={runs} />
         <Tile label={'Failed runs, ' + label} value={failures} sub={runs ? `${((failures / runs) * 100).toFixed(1)}%` : ''} />
         <Tile label="Failing jobs" value={broken.length} sub="3+ failures in a row" />
@@ -189,7 +189,10 @@ export function Overview() {
                   <td>{r.retryAt ? `retry ${r.attempts + 1} at ${fmtTime(r.retryAt)}` : 'running'}</td>
                 </tr>
               ))}
-              {now.running.length + now.retrying.length === 0 && <tr><td colSpan="4" className="muted">Nothing running</td></tr>}
+              {now.runningCount + now.retryingCount > now.running.length + now.retrying.length && (
+                <tr><td colSpan="4" className="muted">and {now.runningCount + now.retryingCount - now.running.length - now.retrying.length} more</td></tr>
+              )}
+              {now.runningCount + now.retryingCount === 0 && <tr><td colSpan="4" className="muted">Nothing running</td></tr>}
             </tbody>
           </table>
         </section>
