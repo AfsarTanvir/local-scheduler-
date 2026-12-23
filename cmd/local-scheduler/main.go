@@ -43,7 +43,7 @@ func main() {
 	case apiKey == "":
 		slog.Info("API_KEY is not set: anyone who can reach the API can manage jobs")
 	case localDev:
-		slog.Warn("LOCAL_DEV=true: requests without a key act as the admin; never use this on a shared server")
+		slog.Warn("LOCAL_DEV=true: requests without a key may create and delete named schedules; never use this on a shared server")
 	}
 	if allowShell {
 		slog.Warn("shell jobs are enabled: anyone who can manage jobs can run commands on this machine")
@@ -85,7 +85,7 @@ func main() {
 		}
 	}
 	if localDev && !isLoopback(listenAddr) {
-		slog.Warn("LOCAL_DEV=true and listening on every interface: other machines on the network can manage jobs without a key; set LISTEN_ADDR=127.0.0.1:"+port+" unless containers must reach it", "addr", listenAddr)
+		slog.Info("LOCAL_DEV=true on a network address: requests without a key are let in only from this machine; others need a key or a login", "addr", listenAddr)
 	}
 	srv := &http.Server{
 		Addr:              listenAddr,
