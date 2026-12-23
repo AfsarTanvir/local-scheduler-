@@ -5,10 +5,13 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	_ "time/tzdata" // embed timezone data, so job timezones work on Windows and in small images
@@ -26,9 +29,21 @@ func main() {
 	port := getenv("PORT", "8080")
 	dbPath := getenv("DB_PATH", filepath.Join("data", "scheduler.db"))
 	allowShell := os.Getenv("ALLOW_SHELL_JOBS") == "true"
+	listenAddr := getenv("LISTEN_ADDR", ":"+port)
+	rateLimit := getenvIntOrZero("RATE_LIMIT_PER_MINUTE", 600)
+	runner.SetPolicy(runner.Policy{
+		BlockPrivate: os.Getenv("BLOCK_PRIVATE_TARGETS") == "true",
+		AllowedHosts: splitList(os.Getenv("ALLOWED_TARGET_HOSTS")),
+	})
+	runsKeepDays := getenvInt("RUNS_KEEP_DAYS", 30)
+	statsKeepDays := getenvInt("STATS_KEEP_DAYS", 400)
 	apiKey := os.Getenv("API_KEY")
-	if apiKey == "" {
+	localDev := os.Getenv("LOCAL_DEV") == "true"
+	switch {
+	case apiKey == "":
 		slog.Info("API_KEY is not set: anyone who can reach the API can manage jobs")
+	case localDev:
+		slog.Warn("LOCAL_DEV=true: requests without a key act as the admin; never use this on a shared server")
 	}
 	if allowShell {
 		slog.Warn("shell jobs are enabled: anyone who can manage jobs can run commands on this machine")
@@ -55,9 +70,26 @@ func main() {
 
 	// Wire the parts together: the API and the scheduler share one store.
 	sched := scheduler.New(st, runner.Run)
+	apiServer := api.New(st, sched, allowShell, apiKey)
+	apiServer.LocalDev = localDev
+	apiServer.SetRateLimit(rateLimit)
+	apiServer.SecureCookies = os.Getenv("SECURE_COOKIES") == "true"
+	if email := os.Getenv("ADMIN_EMAIL"); email != "" {
+		created, err := api.EnsureOwner(st, email, os.Getenv("ADMIN_PASSWORD"))
+		if err != nil {
+			slog.Error("cannot create the first dashboard user from ADMIN_EMAIL / ADMIN_PASSWORD", "err", err)
+			os.Exit(1)
+		}
+		if created {
+			slog.Info("created dashboard owner; you can unset ADMIN_PASSWORD now", "email", email)
+		}
+	}
+	if localDev && !isLoopback(listenAddr) {
+		slog.Warn("LOCAL_DEV=true and listening on every interface: other machines on the network can manage jobs without a key; set LISTEN_ADDR=127.0.0.1:"+port+" unless containers must reach it", "addr", listenAddr)
+	}
 	srv := &http.Server{
-		Addr:              ":" + port,
-		Handler:           api.New(st, sched, allowShell, apiKey).Handler(),
+		Addr:              listenAddr,
+		Handler:           apiServer.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -66,6 +98,7 @@ func main() {
 	defer stop()
 
 	sched.Start()
+	go cleanupLoop(ctx, st, runsKeepDays, statsKeepDays)
 	go func() {
 		slog.Info("listening", "addr", srv.Addr)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -87,6 +120,71 @@ func main() {
 		slog.Error("scheduler shutdown failed", "err", err)
 	}
 	slog.Info("stopped")
+}
+
+// cleanupLoop deletes old runs and usage rows now and then once a day.
+// Each job also keeps at most its 100 newest runs, whatever their age.
+func cleanupLoop(ctx context.Context, st store.Store, runsDays, statsDays int) {
+	for {
+		now := time.Now()
+		n, err := st.Cleanup(now.AddDate(0, 0, -runsDays), now.AddDate(0, 0, -statsDays), 1000)
+		if err != nil {
+			slog.Error("cleanup failed", "err", err)
+		} else if n > 0 {
+			slog.Info("deleted old runs and usage rows", "rows", n, "runsKeepDays", runsDays, "statsKeepDays", statsDays)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(24 * time.Hour):
+		}
+	}
+}
+
+// getenvInt returns the environment variable key as a positive number, or fallback.
+func getenvInt(key string, fallback int) int {
+	v := os.Getenv(key)
+	if v == "" {
+		return fallback
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 {
+		slog.Error("must be a whole number of 1 or more", "var", key, "value", v)
+		os.Exit(1)
+	}
+	return n
+}
+
+// getenvIntOrZero is getenvInt that also accepts 0 (off).
+func getenvIntOrZero(key string, fallback int) int {
+	if os.Getenv(key) == "0" {
+		return 0
+	}
+	return getenvInt(key, fallback)
+}
+
+// splitList splits "a, b,c" into its non-empty parts.
+func splitList(s string) []string {
+	var list []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			list = append(list, p)
+		}
+	}
+	return list
+}
+
+// isLoopback reports whether addr ("host:port") listens only on this machine.
+func isLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil || host == "" {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // getenv returns the environment variable key, or fallback when it is not set.

@@ -25,6 +25,8 @@ const (
 const (
 	DefaultTimeoutSeconds = 30
 	MaxTimeoutSeconds     = 3600
+	DefaultRetries        = 3
+	MaxRetries            = 10
 )
 
 // HTTPTarget is the request an http job sends.
@@ -51,36 +53,71 @@ type Spec struct {
 	HTTP           *HTTPTarget  `json:"http,omitempty"`
 	Shell          *ShellTarget `json:"shell,omitempty"`
 	TimeoutSeconds int          `json:"timeoutSeconds,omitempty"` // default 30
+	// Retries is how many more times a failed run is tried, 0 to 10.
+	// nil means DefaultRetries (also for jobs saved before retries existed).
+	Retries *int `json:"retries,omitempty"`
+	// History says which runs are kept in the run history: "all" (default),
+	// "failures" or "none". Jobs that run every second can use "failures"
+	// or "none"; their last run, fail streak and hourly stats are kept anyway.
+	History History `json:"history,omitempty"`
+	// StoreOutput keeps the first 4 KB of each run's response or command
+	// output. Default true; set false when responses may hold data that
+	// should not sit in the scheduler's database.
+	StoreOutput *bool `json:"storeOutput,omitempty"`
 }
+
+// History is which runs a job keeps in its run history.
+type History string
+
+const (
+	HistoryAll      History = "all"
+	HistoryFailures History = "failures"
+	HistoryNone     History = "none"
+)
 
 // Status is the outcome of one run.
 type Status string
 
 const (
-	StatusRunning Status = "running" // only seen in run history, while in progress
-	StatusSuccess Status = "success"
-	StatusFailed  Status = "failed"
+	StatusRunning  Status = "running"  // only seen in run history, while in progress
+	StatusRetrying Status = "retrying" // failed, another attempt is planned at RetryAt
+	StatusSuccess  Status = "success"
+	StatusFailed   Status = "failed"
 )
 
 // Run is the result of executing a job once.
 type Run struct {
-	ID         int64     `json:"id,omitempty"`
-	StartedAt  time.Time `json:"startedAt"`
-	FinishedAt time.Time `json:"finishedAt,omitzero"` // empty while running
-	Status     Status    `json:"status"`
-	Output     string    `json:"output,omitempty"`
-	Error      string    `json:"error,omitempty"`
+	ID         int64      `json:"id,omitempty"`
+	StartedAt  time.Time  `json:"startedAt"`
+	FinishedAt time.Time  `json:"finishedAt,omitzero"` // empty while running
+	Status     Status     `json:"status"`
+	Attempts   int        `json:"attempts,omitempty"`   // tries so far, 1 for the first
+	RetryAt    *time.Time `json:"retryAt,omitempty"`    // next try, while status is retrying
+	HTTPStatus int        `json:"httpStatus,omitempty"` // response status of the last try of an http job
+	DurationMs int64      `json:"durationMs"`           // of the last try
+	Output     string     `json:"output,omitempty"`
+	Error      string     `json:"error,omitempty"`
 }
 
 // Job is a Spec plus the state the scheduler manages.
 type Job struct {
 	ID string `json:"id"`
+	// Code is the caller's own name for the job, e.g. "invoice:42". Optional
+	// and unique. Lets a caller find, replace or delete its job without
+	// keeping the id the scheduler made up.
+	Code string `json:"code,omitempty"`
+	// App is the name of the application that owns the job. Jobs of one
+	// application are invisible to the keys of another. AppID is its row id.
+	App   string `json:"app"`
+	AppID int64  `json:"-"`
 	Spec
 	Enabled   bool       `json:"enabled"`             // false while paused
 	Running   bool       `json:"running"`             // true while a run is in progress
 	NextRunAt *time.Time `json:"nextRunAt,omitempty"` // nil when nothing is left to run
-	LastRun   *Run       `json:"lastRun,omitempty"`
-	CreatedAt time.Time  `json:"createdAt"`
+	// FailStreak is how many runs in a row failed; 0 after a success.
+	FailStreak int       `json:"failStreak"`
+	LastRun    *Run      `json:"lastRun,omitempty"`
+	CreatedAt  time.Time `json:"createdAt"`
 }
 
 // New validates spec, fills in defaults and returns a new, enabled job.
@@ -145,6 +182,14 @@ func (s Spec) Validate() error {
 		return errors.New(`type must be "http" or "shell"`)
 	}
 
+	switch s.History {
+	case "", HistoryAll, HistoryFailures, HistoryNone:
+	default:
+		return errors.New(`history must be "all", "failures" or "none"`)
+	}
+	if s.Retries != nil && (*s.Retries < 0 || *s.Retries > MaxRetries) {
+		return fmt.Errorf("retries must be between 0 and %d", MaxRetries)
+	}
 	if s.TimeoutSeconds < 0 || s.TimeoutSeconds > MaxTimeoutSeconds {
 		return fmt.Errorf("timeoutSeconds must be between 0 and %d", MaxTimeoutSeconds)
 	}
@@ -159,6 +204,17 @@ func (s Spec) withDefaults() Spec {
 	}
 	if s.TimeoutSeconds == 0 {
 		s.TimeoutSeconds = DefaultTimeoutSeconds
+	}
+	if s.Retries == nil {
+		n := DefaultRetries
+		s.Retries = &n
+	}
+	if s.History == "" {
+		s.History = HistoryAll
+	}
+	if s.StoreOutput == nil {
+		yes := true
+		s.StoreOutput = &yes
 	}
 	if s.RunAt != nil {
 		// Times are stored to the millisecond; drop the rest now, so the
@@ -175,6 +231,63 @@ func (s Spec) withDefaults() Spec {
 		s.HTTP = &h
 	}
 	return s
+}
+
+// MaxCodeLength is the longest code a job may have.
+const MaxCodeLength = 128
+
+// ValidateCode checks a job code: 1 to MaxCodeLength letters, digits and
+// . _ - : characters. The same set works in URLs without escaping, and
+// covers names like AWS EventBridge schedule names.
+func ValidateCode(code string) error {
+	if code == "" || len(code) > MaxCodeLength {
+		return fmt.Errorf("code must be 1 to %d characters", MaxCodeLength)
+	}
+	for _, c := range code {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9',
+			c == '.', c == '_', c == '-', c == ':':
+		default:
+			return fmt.Errorf("code may only contain letters, digits and . _ - : (found %q)", c)
+		}
+	}
+	return nil
+}
+
+// KeepsOutput reports whether run output is saved (default true).
+func (s Spec) KeepsOutput() bool {
+	return s.StoreOutput == nil || *s.StoreOutput
+}
+
+// MaxAttempts is how many times one run is tried in all: the first try plus the retries.
+func (s Spec) MaxAttempts() int {
+	if s.Retries == nil {
+		return 1 + DefaultRetries
+	}
+	return 1 + *s.Retries
+}
+
+// RetryDelay is how long to wait before try number attempt+1, after
+// attempt tries failed: 10 s, 1 min, then 5 min each.
+func RetryDelay(attempt int) time.Duration {
+	switch attempt {
+	case 1:
+		return 10 * time.Second
+	case 2:
+		return time.Minute
+	default:
+		return 5 * time.Minute
+	}
+}
+
+// Retryable reports whether a failed try is worth repeating. A 4xx answer
+// means the request itself is wrong and will fail again the same way, so it
+// is not retried, except 408 (timeout), 425 (too early) and 429 (too many requests).
+func (r Run) Retryable() bool {
+	if r.HTTPStatus >= 400 && r.HTTPStatus < 500 {
+		return r.HTTPStatus == 408 || r.HTTPStatus == 425 || r.HTTPStatus == 429
+	}
+	return true
 }
 
 // IsOneTime reports whether the job runs only once (RunAt instead of Schedule).

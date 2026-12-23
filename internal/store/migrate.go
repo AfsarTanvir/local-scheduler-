@@ -75,6 +75,122 @@ var migrations = []string{
 	DROP TABLE runs;
 	ALTER TABLE runs_new RENAME TO runs;
 	CREATE INDEX runs_job ON runs (job_id, id);`,
+
+	// 4: the caller's own name for a job. Optional; unique when set (SQLite
+	// allows many NULLs in a UNIQUE index). The index also serves lookups by code.
+	`ALTER TABLE jobs ADD COLUMN code TEXT;
+	CREATE UNIQUE INDEX jobs_code ON jobs (code);`,
+
+	// 5: applications and their API keys. Every job belongs to one
+	// application; jobs made before this belong to the built-in "default"
+	// application (id 1), which is also where the admin key and keyless
+	// local-dev requests put their jobs. Codes are unique per application.
+	// jobs is copied because SQLite cannot add a NOT NULL column with
+	// REFERENCES to an existing table.
+	`CREATE TABLE applications (
+		id         INTEGER PRIMARY KEY,
+		name       TEXT NOT NULL UNIQUE,
+		created_at INTEGER NOT NULL -- Unix ms
+	);
+	INSERT INTO applications (id, name, created_at)
+		VALUES (1, 'default', CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER));
+	CREATE TABLE api_keys (
+		id             INTEGER PRIMARY KEY,
+		application_id INTEGER NOT NULL REFERENCES applications (id) ON DELETE CASCADE,
+		prefix         TEXT NOT NULL UNIQUE, -- start of the key: shown in lists, used to find it
+		hash           BLOB NOT NULL,        -- SHA-256 of the whole key; the key itself is never stored
+		label          TEXT NOT NULL DEFAULT '',
+		created_at     INTEGER NOT NULL,
+		last_used_at   INTEGER,              -- written at most once a minute per key
+		revoked_at     INTEGER
+	);
+	CREATE INDEX api_keys_app ON api_keys (application_id);
+	CREATE TABLE jobs_new (
+		id             TEXT PRIMARY KEY,
+		application_id INTEGER NOT NULL DEFAULT 1 REFERENCES applications (id) ON DELETE CASCADE,
+		code           TEXT,
+		spec           TEXT NOT NULL,
+		enabled        INTEGER NOT NULL,
+		running        INTEGER NOT NULL,
+		next_run_at    INTEGER,
+		last_run       TEXT,
+		created_at     INTEGER NOT NULL
+	);
+	INSERT INTO jobs_new (id, application_id, code, spec, enabled, running, next_run_at, last_run, created_at)
+		SELECT id, 1, code, spec, enabled, running, next_run_at, last_run, created_at FROM jobs;
+	DROP TABLE jobs;
+	ALTER TABLE jobs_new RENAME TO jobs;
+	CREATE UNIQUE INDEX jobs_app_code ON jobs (application_id, code); -- by code; list by app
+	CREATE INDEX jobs_due ON jobs (next_run_at) WHERE enabled = 1;`,
+
+	// 6: a signing secret per application. HTTP jobs are signed with it, so
+	// receivers can check a call comes from the scheduler. After a rotation
+	// the previous secret also signs, until previous_until.
+	`ALTER TABLE applications ADD COLUMN signing_secret TEXT NOT NULL DEFAULT '';
+	ALTER TABLE applications ADD COLUMN previous_secret TEXT;
+	ALTER TABLE applications ADD COLUMN previous_until INTEGER;
+	UPDATE applications SET signing_secret = 'whsec_' || lower(hex(randomblob(32)));`,
+
+	// 7: retries. A failed run waits as 'retrying' until retry_at, and is
+	// tried again under the same id; the job stays busy meanwhile. The
+	// partial index holds only waiting runs, so the scheduler's lookup
+	// every second stays small however long the history is.
+	`ALTER TABLE runs ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1;
+	ALTER TABLE runs ADD COLUMN retry_at INTEGER;
+	ALTER TABLE runs ADD COLUMN http_status INTEGER;
+	CREATE INDEX runs_retry ON runs (retry_at) WHERE status = 'retrying';`,
+
+	// 8: run details and usage. run_stats has one row per application, job
+	// and hour, and outlives the runs (and jobs) it counts, so usage over a
+	// year stays cheap to query after old runs are deleted. Its primary key
+	// is the table (WITHOUT ROWID): no second copy of the data.
+	`ALTER TABLE jobs ADD COLUMN fail_streak INTEGER NOT NULL DEFAULT 0;
+	ALTER TABLE runs ADD COLUMN duration_ms INTEGER;
+	CREATE INDEX runs_started ON runs (started_at);
+	CREATE TABLE run_stats (
+		application_id INTEGER NOT NULL REFERENCES applications (id) ON DELETE CASCADE,
+		hour           INTEGER NOT NULL, -- start of the hour, Unix ms
+		job_id         TEXT NOT NULL,    -- no foreign key: usage stays after a job is deleted
+		runs           INTEGER NOT NULL,
+		failures       INTEGER NOT NULL,
+		retries        INTEGER NOT NULL,
+		total_ms       INTEGER NOT NULL,
+		max_ms         INTEGER NOT NULL,
+		PRIMARY KEY (application_id, hour, job_id)
+	) WITHOUT ROWID;`,
+
+	// 9: audit log: who changed what. Never read by the scheduler itself.
+	// application_id has no foreign key, so entries stay after an
+	// application is deleted (the deletion itself is one of them).
+	`CREATE TABLE audit_log (
+		id             INTEGER PRIMARY KEY,
+		at             INTEGER NOT NULL,
+		application_id INTEGER,             -- the application the change was about
+		key_id         INTEGER,             -- NULL for the admin key or keyless local dev
+		actor          TEXT NOT NULL,       -- "admin", "local-dev" or "key:<prefix>"
+		action         TEXT NOT NULL,       -- "POST /jobs", "DELETE /applications/{app}", ...
+		target         TEXT NOT NULL,       -- the path, e.g. /jobs/9f2c...
+		status         INTEGER NOT NULL     -- HTTP status of the answer
+	);
+	CREATE INDEX audit_app_at ON audit_log (application_id, at); -- one application, from/to
+	CREATE INDEX audit_at ON audit_log (at);                     -- all applications, from/to`,
+
+	// 10: dashboard users and their login sessions. Only a hash of the
+	// password (PBKDF2) and of the session token (SHA-256) is stored.
+	`CREATE TABLE users (
+		id            INTEGER PRIMARY KEY,
+		email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+		password_hash TEXT NOT NULL,
+		role          TEXT NOT NULL CHECK (role IN ('owner', 'viewer')),
+		created_at    INTEGER NOT NULL,
+		disabled_at   INTEGER
+	);
+	CREATE TABLE sessions (
+		token_hash BLOB PRIMARY KEY,
+		user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+		expires_at INTEGER NOT NULL
+	) WITHOUT ROWID;
+	CREATE INDEX sessions_user ON sessions (user_id);`,
 }
 
 // ms returns SQL that converts a time stored as text by migrations 1 and 2

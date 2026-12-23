@@ -1,0 +1,159 @@
+package api
+
+import (
+	"net/http"
+	"strconv"
+	"time"
+
+	"github.com/AfsarTanvir/local-scheduler-/internal/job"
+	"github.com/AfsarTanvir/local-scheduler-/internal/store"
+)
+
+// Read-only views for dashboards. An application key sees only its own
+// application; the admin sees all, or one with ?app=name.
+
+// appFilter returns the application to filter on (0: all), or writes the error.
+func (s *Server) appFilter(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	c := callerOf(r)
+	name := r.URL.Query().Get("app")
+	if !c.admin {
+		if name != "" && name != c.app {
+			writeError(w, http.StatusForbidden, "forbidden", "an application key can only see its own application")
+			return 0, false
+		}
+		return c.appID, true
+	}
+	if name == "" {
+		return 0, true
+	}
+	a, err := s.store.AppByName(name)
+	if err != nil {
+		writeStoreError(w, err)
+		return 0, false
+	}
+	return a.ID, true
+}
+
+// timeRange reads ?from= and ?to= (RFC 3339; from inclusive, to exclusive).
+func timeRange(w http.ResponseWriter, r *http.Request) (from, to time.Time, ok bool) {
+	for _, p := range []struct {
+		name string
+		t    *time.Time
+	}{{"from", &from}, {"to", &to}} {
+		v := r.URL.Query().Get(p.name)
+		if v == "" {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_time", p.name+" must be an RFC 3339 time, e.g. 2026-10-04T00:00:00Z")
+			return from, to, false
+		}
+		*p.t = t
+	}
+	if !from.IsZero() && !to.IsZero() && !to.After(from) {
+		writeError(w, http.StatusBadRequest, "invalid_time", "to must be after from")
+		return from, to, false
+	}
+	return from, to, true
+}
+
+// page reads ?limit= (1 to 500, default 100) and ?before= (an id).
+func page(w http.ResponseWriter, r *http.Request) (limit int, before int64, ok bool) {
+	limit = 100
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 500 {
+			writeError(w, http.StatusBadRequest, "invalid_limit", "limit must be a number from 1 to 500")
+			return 0, 0, false
+		}
+		limit = n
+	}
+	if v := r.URL.Query().Get("before"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 1 {
+			writeError(w, http.StatusBadRequest, "invalid_before", "before must be an id")
+			return 0, 0, false
+		}
+		before = n
+	}
+	return limit, before, true
+}
+
+// stats returns usage: runs, failures, retries and time, summed per
+// application (?groupBy=app, default), per job (job) or per hour (hour).
+func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
+	appID, ok := s.appFilter(w, r)
+	if !ok {
+		return
+	}
+	from, to, ok := timeRange(w, r)
+	if !ok {
+		return
+	}
+	group := r.URL.Query().Get("groupBy")
+	switch group {
+	case "", "app", "job", "hour":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_group", `groupBy must be "app", "job" or "hour"`)
+		return
+	}
+	rows, err := s.store.Stats(store.StatsFilter{AppID: appID, JobID: r.URL.Query().Get("job"), From: from, To: to, GroupBy: group})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rows)
+}
+
+// findRuns returns runs across jobs, newest first: ?status=failed&from=...
+// For the next page, pass the last id seen as ?before=.
+func (s *Server) findRuns(w http.ResponseWriter, r *http.Request) {
+	appID, ok := s.appFilter(w, r)
+	if !ok {
+		return
+	}
+	from, to, ok := timeRange(w, r)
+	if !ok {
+		return
+	}
+	limit, before, ok := page(w, r)
+	if !ok {
+		return
+	}
+	status := job.Status(r.URL.Query().Get("status"))
+	switch status {
+	case "", job.StatusRunning, job.StatusRetrying, job.StatusSuccess, job.StatusFailed:
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_status", "status must be running, retrying, success or failed")
+		return
+	}
+	runs, err := s.store.FindRuns(store.RunFilter{AppID: appID, Status: status, From: from, To: to, Before: before, Limit: limit})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, runs)
+}
+
+// auditLog returns changes made through the API, newest first.
+func (s *Server) auditLog(w http.ResponseWriter, r *http.Request) {
+	appID, ok := s.appFilter(w, r)
+	if !ok {
+		return
+	}
+	from, to, ok := timeRange(w, r)
+	if !ok {
+		return
+	}
+	limit, before, ok := page(w, r)
+	if !ok {
+		return
+	}
+	entries, err := s.store.Audit(store.AuditFilter{AppID: appID, From: from, To: to, Before: before, Limit: limit})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, entries)
+}

@@ -245,9 +245,12 @@ func TestStopWaitsThenCancels(t *testing.T) {
 		t.Fatalf("want DeadlineExceeded, got %v", err)
 	}
 
+	// The cut-off try is saved, and the run waits for a retry after the
+	// restart; the job stays busy until then.
 	got, _ := st.Get(j.ID)
-	if got.Running || got.LastRun == nil || got.LastRun.Error != "canceled" {
-		t.Fatalf("run should have been canceled and saved, got %+v", got)
+	if !got.Running || got.LastRun == nil || got.LastRun.Error != "canceled" ||
+		got.LastRun.Status != job.StatusRetrying || got.LastRun.RetryAt == nil {
+		t.Fatalf("run should have been canceled and saved for a retry, got %+v", got.LastRun)
 	}
 	if _, err := s.RunNow(j.ID); !errors.Is(err, ErrStopped) {
 		t.Fatalf("RunNow after Stop: want ErrStopped, got %v", err)

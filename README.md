@@ -168,6 +168,27 @@ print(job["id"], job["nextRunAt"])
 | `POST` | `/jobs/{id}/run` | Run now (in the background) |
 | `POST` | `/jobs/{id}/pause` | Pause |
 | `POST` | `/jobs/{id}/resume` | Resume |
+| `GET` | `/codes/{code}` | Get the job with this code |
+| `PUT` | `/codes/{code}` | Create or replace the job with this code (201 created, 200 replaced) |
+| `DELETE` | `/codes/{code}` | Delete the job with this code |
+| `POST` | `/schedules` | Create or replace a one-time HTTP callback by name (EventBridge-style) |
+| `DELETE` | `/schedules/{name}` | Delete a schedule |
+| `GET` | `/me` | Which application the key belongs to (and the logged-in user) |
+| `POST` | `/login`, `/logout` | Dashboard session (cookie) |
+| `GET`, `POST` | `/users` | List / add dashboard users (owner) |
+| `POST` | `/users/{id}/disable`, `/users/{id}/password` | Disable a user (owner); change a password (owner, or your own) |
+| `GET` | `/stats?groupBy=app\|job\|hour&from=&to=&app=&job=` | Usage: runs, failures, retries, total and max time. Kept after runs are deleted |
+| `GET` | `/runs?status=failed&from=&to=&app=&limit=&before=` | Runs across jobs, newest first. Next page: `before=<last id>` |
+| `GET` | `/audit?from=&to=&app=&limit=&before=` | Changes made through the API (every non-GET request, refused ones too), newest first |
+| `POST` | `/applications` | Create an application (admin) |
+| `GET` | `/applications` | List applications (admin) |
+| `DELETE` | `/applications/{app}` | Delete an application and all its jobs (admin) |
+| `POST` | `/applications/{app}/keys` | Create a key; shown only in this response (admin) |
+| `GET` | `/applications/{app}/keys` | List keys: prefix, label, last used, revoked (admin) |
+| `DELETE` | `/applications/{app}/keys/{id}` | Revoke a key (admin) |
+| `GET` | `/me/signing-secret` | The signing secret of the key's own application |
+| `GET` | `/applications/{app}/signing-secret` | An application's signing secret (admin) |
+| `POST` | `/applications/{app}/signing-secret` | Rotate it; the old one keeps signing for 24 hours (admin) |
 
 **API key.** If the server is started with `API_KEY`, every `/jobs` route needs it:
 
@@ -203,6 +224,10 @@ The full description is in [internal/api/openapi.yaml](internal/api/openapi.yaml
 | `http` | for `http` | `url`, `method` (default `GET`), `headers`, `body`. Any 2xx response is a success |
 | `shell` | for `shell` | `command`. Runs with `sh -c` (Linux/macOS) or `cmd /C` (Windows). Exit code 0 is a success |
 | `timeoutSeconds` | no | Max duration of one run. Default 30, max 3600 |
+| `history` | no | Which runs are kept in the run history: `all` (default), `failures` or `none`. For jobs that run every second. The last run, fail streak and usage are kept anyway |
+| `storeOutput` | no | Default `true`. `false`: the response body / command output is not saved |
+| `retries` | no | How many more times a failed run is tried, 0 to 10. Default 3. Waits 10 s, then 1 min, then 5 min each. A 4xx answer is not retried, except 408, 425 and 429 |
+| `code` | no | Your own unique name for the job, e.g. `invoice:42`: letters, digits and `. _ - :`, up to 128. Lets you find, replace or delete it via `/codes/{code}` without storing the id. A code in use gives `409 code_taken` |
 
 ### Rules
 
@@ -216,20 +241,120 @@ The full description is in [internal/api/openapi.yaml](internal/api/openapi.yaml
 - **Crash** (`kill -9`, power loss): on the next start, runs that were in progress are marked `failed`
   ("interrupted") and are not repeated. Their jobs continue with the next scheduled run.
 
-- **Timeouts and shell jobs:** when a shell job times out, `sh` is killed, but programs it started
-  in the background may keep running. Prefer commands that do their work in the foreground.
-- **One instance per database:** never start two schedulers on the same database file (for example
-  two containers on one volume). Both would run every job, and each would mark the other's runs as interrupted.
+- **Timeouts and shell jobs:** when a shell job times out, its whole process group is killed, including
+  programs it started in the background (Linux and macOS; on Windows only the shell is killed).
+- **One instance per database:** a second scheduler on the same database file refuses to start
+  (it holds `<DB_PATH>.lock`). Two would run every job twice.
 
 Why these rules: [docs/decisions/](docs/decisions/).
+
+## Dashboard
+
+Open `http://localhost:8080/` (it redirects to `/ui/`). It shows usage and failures per application,
+jobs (run now, pause, resume, delete), runs across jobs, applications with their keys and signing
+secrets, the audit log and users.
+
+- Without `API_KEY` (or with `LOCAL_DEV=true`) it opens without a login, like the API.
+- Otherwise log in. Start the server once with `ADMIN_EMAIL` and `ADMIN_PASSWORD` (12+ characters) to
+  create the first owner; that user adds others in the dashboard. Owners can change everything,
+  viewers only look (and cannot see signing secrets).
+- Passwords are stored as PBKDF2-SHA256 hashes (600,000 iterations); sessions last 12 hours in an
+  `HttpOnly`, `SameSite=Strict` cookie. Logins are limited to 10 a minute per address. Behind a proxy
+  that does TLS, set `SECURE_COOKIES=true`.
+
+## Applications and keys
+
+Several apps can share one scheduler without seeing each other's jobs:
+
+```bash
+# admin (API_KEY): create an application and a key for it
+curl -X POST localhost:8080/applications -H "Authorization: Bearer $API_KEY" -d '{"name":"billing"}'
+curl -X POST localhost:8080/applications/billing/keys -H "Authorization: Bearer $API_KEY" -d '{"label":"prod"}'
+# -> {"id":1,"prefix":"lsk_3f9a...","key":"lsk_3f9a..._...", ...}   save "key": it is never shown again
+```
+
+- An application key sees and changes only its application's jobs. Another application's job answers `404`.
+  Codes and schedule names are unique per application, so two apps can both use `invoice:42`.
+- The admin key sees everything (`GET /jobs?app=billing` for one app). Jobs it creates go to the
+  built-in `default` application, or to `"app": "billing"` in the body.
+- Only a SHA-256 hash of each key is stored. Revoke a leaked key with `DELETE /applications/{app}/keys/{id}`.
+
+### Retries
+
+A failed run is saved as `retrying` with `retryAt`, and tried again under the **same run id**
+(`attempts` counts the tries). Meanwhile the job is busy: a repeating job skips its schedule,
+and "run now" answers `409`. A pending retry survives a restart; a try cut off by shutdown is retried too.
+Because a call can be retried, make receivers ignore a run id they have already handled.
+
+### Signed callbacks
+
+Every HTTP job is sent with these headers, set after the job's own headers so a job cannot fake them:
+
+| Header | Value |
+|---|---|
+| `X-Scheduler-Job` | Job id |
+| `X-Scheduler-Code` | The job's code, if it has one |
+| `X-Scheduler-Run` | Run id. Never reused: remember the ids you handled and ignore repeats |
+| `X-Scheduler-Timestamp` | Unix seconds when the request was signed |
+| `X-Scheduler-Signature` | `v1=<hex>`: HMAC-SHA256 with the application's signing secret over `<timestamp>.<run id>.<raw body>` |
+
+Each application has its own secret (`GET /me/signing-secret`). To check a call in the receiver:
+
+```js
+// Node.js
+const crypto = require('crypto')
+function fromScheduler(headers, rawBody, secret) {
+  const ts = headers['x-scheduler-timestamp'], run = headers['x-scheduler-run']
+  if (Math.abs(Date.now() / 1000 - Number(ts)) > 300) return false // older than 5 minutes: replay
+  const want = 'v1=' + crypto.createHmac('sha256', secret).update(`${ts}.${run}.${rawBody}`).digest('hex')
+  return (headers['x-scheduler-signature'] || '').split(',').some(s =>
+    s.length === want.length && crypto.timingSafeEqual(Buffer.from(s), Buffer.from(want)))
+}
+```
+
+```python
+# Python
+import hashlib, hmac, time
+def from_scheduler(headers, raw_body: bytes, secret: str) -> bool:
+    ts, run = headers["X-Scheduler-Timestamp"], headers["X-Scheduler-Run"]
+    if abs(time.time() - int(ts)) > 300:
+        return False
+    want = "v1=" + hmac.new(secret.encode(), f"{ts}.{run}.".encode() + raw_body, hashlib.sha256).hexdigest()
+    return any(hmac.compare_digest(s.strip(), want) for s in headers.get("X-Scheduler-Signature", "").split(","))
+```
+
+Use the raw body as received, before any JSON parsing. Test value: secret `secret`, timestamp `1700000000`,
+run `5`, body `{"a":1}` gives `65681b23b2228d869a2288891cf8b4fd700e014283d2c4141ac585d035deb421`.
+
+After `POST /applications/{app}/signing-secret` the call carries two signatures (new, old) for 24 hours,
+so you can update the receiver's secret without missing calls. Secrets are stored in plain text in the
+database: anyone with the database file can sign calls.
+
+### Local development (`LOCAL_DEV=true`)
+
+Some apps call a local scheduler without any key, for example apps whose local setup replaces AWS
+EventBridge one-time schedules with `POST /schedules`. With `API_KEY` set and `LOCAL_DEV=true`:
+
+- a request **without** `Authorization` acts as the admin, in the `default` application;
+- a request **with** a key must still send a valid one.
+
+So keyless local apps and apps that use keys can share one scheduler. Never set `LOCAL_DEV` on a
+server others can reach: anyone could then manage every job.
 
 ## Security
 
 The scheduler does what anyone who can reach its API tells it to. Keep that in mind:
 
-- **Set `API_KEY`** whenever anything other than your own machine can reach the port.
-- **HTTP jobs can call any address the scheduler can reach**, including services on your private
-  network and cloud metadata addresses (`169.254.169.254`). Someone with API access can use it to reach them.
+- **Set `API_KEY`** whenever anything other than your own machine can reach the port, and
+  `LISTEN_ADDR=127.0.0.1:8080` when only this machine should reach it.
+- **Where HTTP jobs may call:** link-local addresses, which include cloud metadata (`169.254.169.254`),
+  are always refused. Private networks and localhost are allowed by default, because local apps live
+  there; set `BLOCK_PRIVATE_TARGETS=true` and/or `ALLOWED_TARGET_HOSTS` on shared servers. The check is
+  made on the address actually connected to, after DNS and on every redirect. HTTP jobs do not use
+  `HTTP_PROXY`: a proxy would hide the real address from this check.
+- **Rate limit:** `RATE_LIMIT_PER_MINUTE` (default 600) per key, and per address for requests without a
+  valid key, so guessing keys is slow. `/health` and `/openapi.yaml` are not limited.
+- **Every change is in the audit log** (`GET /audit`).
 - **Job headers and bodies are stored as plain text** in the database and returned by `GET /jobs`.
   Anyone with API access, or with a copy of the database file, can read tokens you put there.
 - **Shell jobs** (`ALLOW_SHELL_JOBS=true`) let anyone with API access run any command as the scheduler's user.
@@ -239,8 +364,17 @@ The scheduler does what anyone who can reach its API tells it to. Keep that in m
 | Environment variable | Default | Description |
 |---|---|---|
 | `PORT` | `8080` | HTTP port |
+| `LISTEN_ADDR` | `:<PORT>` | Address to listen on. `127.0.0.1:8080`: only this machine can connect |
+| `RATE_LIMIT_PER_MINUTE` | `600` | Requests a minute per key (or per address without a key). `0` turns it off |
+| `BLOCK_PRIVATE_TARGETS` | `false` | `true`: HTTP jobs may not call localhost or private networks (10/8, 172.16/12, 192.168/16, fc00::/7) |
+| `ALLOWED_TARGET_HOSTS` | (any) | Comma-separated hosts HTTP jobs may call: `api.example.com`, or `.example.com` for it and its subdomains |
 | `DB_PATH` | `data/scheduler.db` (`/app/data/scheduler.db` in Docker) | SQLite database file. Created if missing |
-| `API_KEY` | (none) | When set, every `/jobs` route needs `Authorization: Bearer <API_KEY>`. Set it whenever other machines can reach the port |
+| `API_KEY` | (none) | The admin key. When set, every route but `/health` and `/openapi.yaml` needs a key. Set it whenever other machines can reach the port |
+| `RUNS_KEEP_DAYS` | `30` | Finished runs older than this are deleted, daily. Each job also keeps at most its 100 newest |
+| `STATS_KEEP_DAYS` | `400` | Hourly usage rows older than this are deleted, daily |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | (none) | Creates this dashboard owner at startup if no user has the email. Unset the password afterwards |
+| `SECURE_COOKIES` | `false` | `true`: the session cookie is only sent over HTTPS (set it behind a TLS proxy) |
+| `LOCAL_DEV` | `false` | `true`: requests without a key act as the admin, even with `API_KEY` set. Only on your own machine |
 | `ALLOW_SHELL_JOBS` | `false` | Set to `true` to allow shell jobs. They run commands on this machine, so only enable this when the API is not reachable by others |
 
 ## Project structure
@@ -251,7 +385,9 @@ internal/job/          what a job is: model, validation, next-run calculation
 internal/store/        SQLite storage: jobs, run history, migrations, crash recovery
 internal/scheduler/    the loop that starts due jobs
 internal/runner/       executes one run: HTTP request or shell command
-internal/api/          HTTP handlers and the OpenAPI spec
+internal/api/          HTTP handlers, keys, users, audit, and the OpenAPI spec
+internal/ui/           serves the built dashboard (dist/ is compiled into the binary)
+web/                   dashboard source: React + Vite
 docs/decisions/        why things are built the way they are
 ```
 
@@ -261,8 +397,16 @@ docs/decisions/        why things are built the way they are
 go test ./...          # run all tests
 go vet ./...           # static checks
 gofmt -l .             # list badly formatted files (should print nothing)
-./scripts/e2e/run.sh   # end-to-end test against the real binary (~40 s, needs curl and python3)
+./scripts/e2e/run.sh   # end-to-end test against the real binary (~90 s, needs curl and python3)
 ./scripts/e2e/upgrade.sh  # an older version (default: main) writes a database, the current code opens it (~15 s)
+```
+
+The dashboard's built files are in `internal/ui/dist` and are part of the repository, so
+`go build` needs no Node.js. After changing `web/`, rebuild them:
+
+```bash
+cd web && npm install && npm run build   # writes ../internal/ui/dist
+npm run dev                              # live reload on :5173, API calls go to a scheduler on :8080
 ```
 
 The end-to-end test starts the real server with a fake API next to it and checks

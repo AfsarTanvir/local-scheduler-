@@ -51,6 +51,7 @@ func fullJob(t *testing.T) job.Job {
 		Output:     "500 Internal Server Error",
 		Error:      "unexpected status",
 	}
+	j.AppID, j.App = DefaultAppID, "default"
 	return j
 }
 
@@ -282,7 +283,7 @@ func TestRunHistory(t *testing.T) {
 		t.Fatalf("while running: %+v, %v", runs, err)
 	}
 
-	result := job.Run{ID: runID, StartedAt: start, FinishedAt: start.Add(time.Second), Status: job.StatusSuccess, Output: "ok"}
+	result := job.Run{ID: runID, StartedAt: start, FinishedAt: start.Add(time.Second), Status: job.StatusSuccess, Attempts: 1, Output: "ok"}
 	if err := s.FinishRun(j.ID, result); err != nil {
 		t.Fatal(err)
 	}
@@ -359,4 +360,219 @@ func TestRecoverInterrupted(t *testing.T) {
 	if n, _ := s.RecoverInterrupted(now); n != 0 {
 		t.Fatalf("second call should find nothing, found %d", n)
 	}
+}
+
+func TestCodes(t *testing.T) {
+	s, _ := openTemp(t)
+	s.Add(job.Job{ID: "a", Code: "invoice:1"})
+	s.Add(job.Job{ID: "b"}) // no code
+	s.Add(job.Job{ID: "c"}) // jobs without a code never collide
+
+	if err := s.Add(job.Job{ID: "d", Code: "invoice:1"}); !errors.Is(err, ErrCodeTaken) {
+		t.Fatalf("duplicate code: want ErrCodeTaken, got %v", err)
+	}
+	if _, err := s.Update("b", func(j *job.Job) error { j.Code = "invoice:1"; return nil }); !errors.Is(err, ErrCodeTaken) {
+		t.Fatalf("Update to a taken code: want ErrCodeTaken, got %v", err)
+	}
+	if j, err := s.GetByCode(DefaultAppID, "invoice:1"); err != nil || j.ID != "a" {
+		t.Fatalf("GetByCode = %+v, %v", j, err)
+	}
+	if b, _ := s.Get("b"); b.Code != "" {
+		t.Fatalf("job without a code got code %q", b.Code)
+	}
+	if _, err := s.GetByCode(DefaultAppID, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetByCode(missing): want ErrNotFound, got %v", err)
+	}
+	if err := s.DeleteByCode(DefaultAppID, "invoice:1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteByCode(DefaultAppID, "invoice:1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("second DeleteByCode: want ErrNotFound, got %v", err)
+	}
+}
+
+func TestPutByCode(t *testing.T) {
+	s, _ := openTemp(t)
+	created := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
+
+	j, isNew, err := s.PutByCode(DefaultAppID, "report", func(current *job.Job) (job.Job, error) {
+		if current != nil {
+			t.Fatal("first put should see no current job")
+		}
+		return job.Job{ID: "first", Spec: job.Spec{Name: "v1"}, CreatedAt: created}, nil
+	})
+	if err != nil || !isNew || j.ID != "first" || j.Code != "report" {
+		t.Fatalf("create: %+v, %v, %v", j, isNew, err)
+	}
+	runID, _ := s.StartRun("first", created)
+	s.FinishRun("first", job.Run{ID: runID, StartedAt: created, FinishedAt: created, Status: job.StatusSuccess})
+
+	j, isNew, err = s.PutByCode(DefaultAppID, "report", func(current *job.Job) (job.Job, error) {
+		if current == nil || current.Name != "v1" {
+			t.Fatalf("second put should see v1, got %+v", current)
+		}
+		return job.Job{ID: "ignored", Spec: job.Spec{Name: "v2"}, CreatedAt: created}, nil
+	})
+	if err != nil || isNew || j.ID != "first" {
+		t.Fatalf("replace: %+v, %v, %v (id must stay the same)", j, isNew, err)
+	}
+	got, _ := s.GetByCode(DefaultAppID, "report")
+	if got.Name != "v2" || got.ID != "first" {
+		t.Fatalf("after replace: %+v", got)
+	}
+	if runs, _ := s.Runs("first", 10); len(runs) != 1 {
+		t.Fatalf("history should be kept, got %d runs", len(runs))
+	}
+	if list, _ := s.List(); len(list) != 1 {
+		t.Fatalf("replace must not add a job, have %d", len(list))
+	}
+
+	errStop := errors.New("stop")
+	if _, _, err := s.PutByCode(DefaultAppID, "other", func(*job.Job) (job.Job, error) { return job.Job{}, errStop }); !errors.Is(err, errStop) {
+		t.Fatalf("build error: want errStop, got %v", err)
+	}
+	if _, err := s.GetByCode(DefaultAppID, "other"); !errors.Is(err, ErrNotFound) {
+		t.Fatal("nothing should be saved when build fails")
+	}
+}
+
+func TestSigningSecretRotation(t *testing.T) {
+	s, _ := openTemp(t)
+	now := time.Now()
+	first, err := s.SigningSecrets(DefaultAppID, now)
+	if err != nil || len(first) != 1 || len(first[0]) < 20 {
+		t.Fatalf("default app secret: %v %v", first, err)
+	}
+	next, err := s.RotateSecret(DefaultAppID, now, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := s.SigningSecrets(DefaultAppID, now.Add(time.Minute))
+	if len(got) != 2 || got[0] != next || got[1] != first[0] {
+		t.Fatalf("during grace: %v", got)
+	}
+	got, _ = s.SigningSecrets(DefaultAppID, now.Add(2*time.Hour))
+	if len(got) != 1 || got[0] != next {
+		t.Fatalf("after grace: %v", got)
+	}
+	if _, err := s.SigningSecrets(999, now); !errors.Is(err, ErrAppNotFound) {
+		t.Fatalf("missing app: %v", err)
+	}
+}
+
+// finishOne records a finished run of j at t.
+func finishOne(t *testing.T, s *SQLite, j job.Job, at time.Time, status job.Status, attempts int, ms int64) int64 {
+	t.Helper()
+	id, err := s.StartRun(j.ID, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishRun(j.ID, job.Run{ID: id, StartedAt: at, FinishedAt: at.Add(time.Duration(ms) * time.Millisecond),
+		Status: status, Attempts: attempts, DurationMs: ms}); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func addSpec(t *testing.T, s *SQLite, mod func(*job.Spec)) job.Job {
+	t.Helper()
+	spec := job.Spec{Name: "x", Schedule: "@every 1s", Type: job.TypeHTTP, HTTP: &job.HTTPTarget{URL: "http://a.b"}}
+	mod(&spec)
+	j, err := job.New(spec, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Add(j); err != nil {
+		t.Fatal(err)
+	}
+	return j
+}
+
+func TestHistorySettingAndStats(t *testing.T) {
+	s, _ := openTemp(t)
+	base := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
+	all := addSpec(t, s, func(*job.Spec) {})
+	failures := addSpec(t, s, func(sp *job.Spec) { sp.History = job.HistoryFailures })
+	none := addSpec(t, s, func(sp *job.Spec) { sp.History = job.HistoryNone })
+	for _, j := range []job.Job{all, failures, none} {
+		finishOne(t, s, j, base, job.StatusSuccess, 1, 100)
+		finishOne(t, s, j, base.Add(time.Minute), job.StatusFailed, 3, 300)
+		finishOne(t, s, j, base.Add(time.Hour), job.StatusFailed, 1, 50)
+	}
+	want := map[string]int{all.ID: 3, failures.ID: 2, none.ID: 0}
+	for id, n := range want {
+		runs, _ := s.Runs(id, 10)
+		if len(runs) != n {
+			t.Errorf("job %s keeps %d runs, want %d", id, len(runs), n)
+		}
+		got, _ := s.Get(id)
+		if got.FailStreak != 2 || got.LastRun == nil || got.LastRun.DurationMs != 50 {
+			t.Errorf("job %s: streak %d last %+v", id, got.FailStreak, got.LastRun)
+		}
+	}
+	finishOne(t, s, all, base.Add(2*time.Hour), job.StatusSuccess, 1, 10)
+	if got, _ := s.Get(all.ID); got.FailStreak != 0 {
+		t.Fatalf("success should reset the streak, got %d", got.FailStreak)
+	}
+
+	// Stats count every run, kept in the history or not.
+	rows, err := s.Stats(StatsFilter{GroupBy: "app"})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("stats: %+v %v", rows, err)
+	}
+	if r := rows[0]; r.App != "default" || r.Runs != 10 || r.Failures != 6 || r.Retries != 6 || r.MaxMs != 300 || r.TotalMs != 3*450+10 {
+		t.Fatalf("totals: %+v", r)
+	}
+	hours, _ := s.Stats(StatsFilter{GroupBy: "hour", From: base, To: base.Add(time.Hour)})
+	if len(hours) != 1 || hours[0].Runs != 6 || !hours[0].Hour.Equal(base) {
+		t.Fatalf("first hour: %+v", hours)
+	}
+	jobs, _ := s.Stats(StatsFilter{GroupBy: "job", JobID: none.ID})
+	if len(jobs) != 1 || jobs[0].Runs != 3 || jobs[0].JobID != none.ID {
+		t.Fatalf("one job: %+v", jobs)
+	}
+	// Usage stays after the job is deleted.
+	s.Delete(none.ID)
+	if rows, _ := s.Stats(StatsFilter{}); rows[0].Runs != 10 {
+		t.Fatalf("after delete: %+v", rows)
+	}
+	if _, err := s.Stats(StatsFilter{GroupBy: "nope"}); err == nil {
+		t.Fatal("bad grouping accepted")
+	}
+}
+
+func TestCleanup(t *testing.T) {
+	s, _ := openTemp(t)
+	j := addSpec(t, s, func(*job.Spec) {})
+	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for i := range 5 {
+		finishOne(t, s, j, old.Add(time.Duration(i)*time.Minute), job.StatusSuccess, 1, 1)
+	}
+	recent := finishOne(t, s, j, old.AddDate(0, 2, 0), job.StatusSuccess, 1, 1)
+	running, _ := s.StartRun(j.ID, old) // old but unfinished: kept
+	n, err := s.Cleanup(old.AddDate(0, 1, 0), old.Add(30*time.Minute), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runs, _ := s.Runs(j.ID, 100)
+	if len(runs) != 2 || runs[0].ID != running || runs[1].ID != recent {
+		t.Fatalf("left %+v", runs)
+	}
+	stats, _ := s.Stats(StatsFilter{GroupBy: "hour"})
+	if n != 5+1 || len(stats) != 1 {
+		t.Fatalf("deleted %d rows, stats left %+v", n, stats)
+	}
+}
+
+func TestSecondOpenIsRefused(t *testing.T) {
+	s, path := openTemp(t)
+	if _, err := Open(path); !errors.Is(err, ErrLocked) {
+		t.Fatalf("second open: want ErrLocked, got %v", err)
+	}
+	s.Close()
+	again, err := Open(path)
+	if err != nil {
+		t.Fatalf("open after close: %v", err)
+	}
+	again.Close()
 }
