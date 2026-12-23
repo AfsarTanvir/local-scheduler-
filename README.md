@@ -174,6 +174,9 @@ print(job["id"], job["nextRunAt"])
 | `POST` | `/schedules` | Create or replace a one-time HTTP callback by name (EventBridge-style) |
 | `DELETE` | `/schedules/{name}` | Delete a schedule |
 | `GET` | `/me` | Which application the key belongs to |
+| `GET` | `/stats?groupBy=app\|job\|hour&from=&to=&app=&job=` | Usage: runs, failures, retries, total and max time. Kept after runs are deleted |
+| `GET` | `/runs?status=failed&from=&to=&app=&limit=&before=` | Runs across jobs, newest first. Next page: `before=<last id>` |
+| `GET` | `/audit?from=&to=&app=&limit=&before=` | Changes made through the API (every non-GET request, refused ones too), newest first |
 | `POST` | `/applications` | Create an application (admin) |
 | `GET` | `/applications` | List applications (admin) |
 | `DELETE` | `/applications/{app}` | Delete an application and all its jobs (admin) |
@@ -235,10 +238,10 @@ The full description is in [internal/api/openapi.yaml](internal/api/openapi.yaml
 - **Crash** (`kill -9`, power loss): on the next start, runs that were in progress are marked `failed`
   ("interrupted") and are not repeated. Their jobs continue with the next scheduled run.
 
-- **Timeouts and shell jobs:** when a shell job times out, `sh` is killed, but programs it started
-  in the background may keep running. Prefer commands that do their work in the foreground.
-- **One instance per database:** never start two schedulers on the same database file (for example
-  two containers on one volume). Both would run every job, and each would mark the other's runs as interrupted.
+- **Timeouts and shell jobs:** when a shell job times out, its whole process group is killed, including
+  programs it started in the background (Linux and macOS; on Windows only the shell is killed).
+- **One instance per database:** a second scheduler on the same database file refuses to start
+  (it holds `<DB_PATH>.lock`). Two would run every job twice.
 
 Why these rules: [docs/decisions/](docs/decisions/).
 
@@ -325,9 +328,16 @@ server others can reach: anyone could then manage every job.
 
 The scheduler does what anyone who can reach its API tells it to. Keep that in mind:
 
-- **Set `API_KEY`** whenever anything other than your own machine can reach the port.
-- **HTTP jobs can call any address the scheduler can reach**, including services on your private
-  network and cloud metadata addresses (`169.254.169.254`). Someone with API access can use it to reach them.
+- **Set `API_KEY`** whenever anything other than your own machine can reach the port, and
+  `LISTEN_ADDR=127.0.0.1:8080` when only this machine should reach it.
+- **Where HTTP jobs may call:** link-local addresses, which include cloud metadata (`169.254.169.254`),
+  are always refused. Private networks and localhost are allowed by default, because local apps live
+  there; set `BLOCK_PRIVATE_TARGETS=true` and/or `ALLOWED_TARGET_HOSTS` on shared servers. The check is
+  made on the address actually connected to, after DNS and on every redirect. HTTP jobs do not use
+  `HTTP_PROXY`: a proxy would hide the real address from this check.
+- **Rate limit:** `RATE_LIMIT_PER_MINUTE` (default 600) per key, and per address for requests without a
+  valid key, so guessing keys is slow. `/health` and `/openapi.yaml` are not limited.
+- **Every change is in the audit log** (`GET /audit`).
 - **Job headers and bodies are stored as plain text** in the database and returned by `GET /jobs`.
   Anyone with API access, or with a copy of the database file, can read tokens you put there.
 - **Shell jobs** (`ALLOW_SHELL_JOBS=true`) let anyone with API access run any command as the scheduler's user.
@@ -337,8 +347,14 @@ The scheduler does what anyone who can reach its API tells it to. Keep that in m
 | Environment variable | Default | Description |
 |---|---|---|
 | `PORT` | `8080` | HTTP port |
+| `LISTEN_ADDR` | `:<PORT>` | Address to listen on. `127.0.0.1:8080`: only this machine can connect |
+| `RATE_LIMIT_PER_MINUTE` | `600` | Requests a minute per key (or per address without a key). `0` turns it off |
+| `BLOCK_PRIVATE_TARGETS` | `false` | `true`: HTTP jobs may not call localhost or private networks (10/8, 172.16/12, 192.168/16, fc00::/7) |
+| `ALLOWED_TARGET_HOSTS` | (any) | Comma-separated hosts HTTP jobs may call: `api.example.com`, or `.example.com` for it and its subdomains |
 | `DB_PATH` | `data/scheduler.db` (`/app/data/scheduler.db` in Docker) | SQLite database file. Created if missing |
 | `API_KEY` | (none) | The admin key. When set, every route but `/health` and `/openapi.yaml` needs a key. Set it whenever other machines can reach the port |
+| `RUNS_KEEP_DAYS` | `30` | Finished runs older than this are deleted, daily. Each job also keeps at most its 100 newest |
+| `STATS_KEEP_DAYS` | `400` | Hourly usage rows older than this are deleted, daily |
 | `LOCAL_DEV` | `false` | `true`: requests without a key act as the admin, even with `API_KEY` set. Only on your own machine |
 | `ALLOW_SHELL_JOBS` | `false` | Set to `true` to allow shell jobs. They run commands on this machine, so only enable this when the API is not reachable by others |
 
@@ -350,7 +366,7 @@ internal/job/          what a job is: model, validation, next-run calculation
 internal/store/        SQLite storage: jobs, run history, migrations, crash recovery
 internal/scheduler/    the loop that starts due jobs
 internal/runner/       executes one run: HTTP request or shell command
-internal/api/          HTTP handlers, keys, and the OpenAPI spec
+internal/api/          HTTP handlers, keys, audit, and the OpenAPI spec
 docs/decisions/        why things are built the way they are
 ```
 
