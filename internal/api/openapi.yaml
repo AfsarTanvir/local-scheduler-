@@ -306,6 +306,101 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
 
+  /login:
+    post:
+      operationId: login
+      summary: Log in to the dashboard; sets the ls_session cookie
+      description: |
+        With the cookie, every route works as with a key: owners act as the admin, viewers may only
+        read. Changes made with the cookie must send the header X-Requested-By (any value).
+        Limited to 10 attempts a minute per address.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string }
+                password: { type: string }
+      responses:
+        "200": { description: Logged in }
+        "401": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+
+  /logout:
+    post:
+      operationId: logout
+      summary: End the session
+      responses:
+        "204": { description: Logged out }
+
+  /users:
+    get:
+      operationId: listUsers
+      summary: List dashboard users (admin, owners, viewers)
+      responses:
+        "200":
+          description: Users
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/User" } }
+    post:
+      operationId: createUser
+      summary: Add a dashboard user (admin key or owner)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string }
+                password: { type: string, minLength: 12 }
+                role: { type: string, enum: [owner, viewer], default: viewer }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /users/{id}/disable:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: disableUser
+      summary: Disable a user and end their sessions (admin key or owner)
+      responses:
+        "204": { description: Disabled }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /users/{id}/password:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      operationId: setPassword
+      summary: Change a password (admin key or owner for anyone; a user for themselves). Ends that user's sessions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string, minLength: 12 }
+      responses:
+        "204": { description: Changed }
+        "403": { $ref: "#/components/responses/Error" }
+
   /me:
     get:
       operationId: me
@@ -602,6 +697,15 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
 
   schemas:
+    User:
+      type: object
+      properties:
+        id: { type: integer }
+        email: { type: string }
+        role: { type: string, enum: [owner, viewer] }
+        createdAt: { type: string, format: date-time }
+        disabledAt: { type: string, format: date-time }
+
     SigningSecret:
       type: object
       properties:

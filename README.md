@@ -173,7 +173,10 @@ print(job["id"], job["nextRunAt"])
 | `DELETE` | `/codes/{code}` | Delete the job with this code |
 | `POST` | `/schedules` | Create or replace a one-time HTTP callback by name (EventBridge-style) |
 | `DELETE` | `/schedules/{name}` | Delete a schedule |
-| `GET` | `/me` | Which application the key belongs to |
+| `GET` | `/me` | Which application the key belongs to (and the logged-in user) |
+| `POST` | `/login`, `/logout` | Dashboard session (cookie) |
+| `GET`, `POST` | `/users` | List / add dashboard users (owner) |
+| `POST` | `/users/{id}/disable`, `/users/{id}/password` | Disable a user (owner); change a password (owner, or your own) |
 | `GET` | `/stats?groupBy=app\|job\|hour&from=&to=&app=&job=` | Usage: runs, failures, retries, total and max time. Kept after runs are deleted |
 | `GET` | `/runs?status=failed&from=&to=&app=&limit=&before=` | Runs across jobs, newest first. Next page: `before=<last id>` |
 | `GET` | `/audit?from=&to=&app=&limit=&before=` | Changes made through the API (every non-GET request, refused ones too), newest first |
@@ -244,6 +247,20 @@ The full description is in [internal/api/openapi.yaml](internal/api/openapi.yaml
   (it holds `<DB_PATH>.lock`). Two would run every job twice.
 
 Why these rules: [docs/decisions/](docs/decisions/).
+
+## Dashboard
+
+Open `http://localhost:8080/` (it redirects to `/ui/`). It shows usage and failures per application,
+jobs (run now, pause, resume, delete), runs across jobs, applications with their keys and signing
+secrets, the audit log and users.
+
+- Without `API_KEY` (or with `LOCAL_DEV=true`) it opens without a login, like the API.
+- Otherwise log in. Start the server once with `ADMIN_EMAIL` and `ADMIN_PASSWORD` (12+ characters) to
+  create the first owner; that user adds others in the dashboard. Owners can change everything,
+  viewers only look (and cannot see signing secrets).
+- Passwords are stored as PBKDF2-SHA256 hashes (600,000 iterations); sessions last 12 hours in an
+  `HttpOnly`, `SameSite=Strict` cookie. Logins are limited to 10 a minute per address. Behind a proxy
+  that does TLS, set `SECURE_COOKIES=true`.
 
 ## Applications and keys
 
@@ -355,6 +372,8 @@ The scheduler does what anyone who can reach its API tells it to. Keep that in m
 | `API_KEY` | (none) | The admin key. When set, every route but `/health` and `/openapi.yaml` needs a key. Set it whenever other machines can reach the port |
 | `RUNS_KEEP_DAYS` | `30` | Finished runs older than this are deleted, daily. Each job also keeps at most its 100 newest |
 | `STATS_KEEP_DAYS` | `400` | Hourly usage rows older than this are deleted, daily |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | (none) | Creates this dashboard owner at startup if no user has the email. Unset the password afterwards |
+| `SECURE_COOKIES` | `false` | `true`: the session cookie is only sent over HTTPS (set it behind a TLS proxy) |
 | `LOCAL_DEV` | `false` | `true`: requests without a key act as the admin, even with `API_KEY` set. Only on your own machine |
 | `ALLOW_SHELL_JOBS` | `false` | Set to `true` to allow shell jobs. They run commands on this machine, so only enable this when the API is not reachable by others |
 
@@ -366,7 +385,9 @@ internal/job/          what a job is: model, validation, next-run calculation
 internal/store/        SQLite storage: jobs, run history, migrations, crash recovery
 internal/scheduler/    the loop that starts due jobs
 internal/runner/       executes one run: HTTP request or shell command
-internal/api/          HTTP handlers, keys, audit, and the OpenAPI spec
+internal/api/          HTTP handlers, keys, users, audit, and the OpenAPI spec
+internal/ui/           serves the built dashboard (dist/ is compiled into the binary)
+web/                   dashboard source: React + Vite
 docs/decisions/        why things are built the way they are
 ```
 
@@ -378,6 +399,14 @@ go vet ./...           # static checks
 gofmt -l .             # list badly formatted files (should print nothing)
 ./scripts/e2e/run.sh   # end-to-end test against the real binary (~90 s, needs curl and python3)
 ./scripts/e2e/upgrade.sh  # an older version (default: main) writes a database, the current code opens it (~15 s)
+```
+
+The dashboard's built files are in `internal/ui/dist` and are part of the repository, so
+`go build` needs no Node.js. After changing `web/`, rebuild them:
+
+```bash
+cd web && npm install && npm run build   # writes ../internal/ui/dist
+npm run dev                              # live reload on :5173, API calls go to a scheduler on :8080
 ```
 
 The end-to-end test starts the real server with a fake API next to it and checks

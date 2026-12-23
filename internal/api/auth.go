@@ -29,6 +29,10 @@ type caller struct {
 	appID   int64  // the application new jobs, codes and schedules belong to
 	app     string // its name
 	keyID   int64  // 0 for the admin
+	viewer  bool   // a dashboard viewer: may only read
+	user    string // dashboard user's email
+	userID  int64
+	cookie  bool // authenticated by session cookie
 }
 
 type callerKey struct{}
@@ -80,6 +84,19 @@ func (s *Server) requireKey(next http.HandlerFunc) http.HandlerFunc {
 			tooMany(w, wait)
 			return
 		}
+		if err == nil && c.cookie && r.Method != http.MethodGet && r.Method != http.MethodHead {
+			// A cookie is sent by the browser on its own; a custom header is
+			// not, cross-site, without the server agreeing (CORS). So
+			// requiring one stops other sites from making changes with it.
+			if r.Header.Get(csrfHeader) == "" {
+				writeError(w, http.StatusForbidden, "csrf", "send the header "+csrfHeader+" with changes made with a session cookie")
+				return
+			}
+			if c.viewer && r.URL.Path != "/logout" && !strings.HasSuffix(r.URL.Path, "/password") {
+				writeError(w, http.StatusForbidden, "forbidden", "viewers can only look")
+				return
+			}
+		}
 		if err != nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="local-scheduler"`)
 			writeError(w, http.StatusUnauthorized, "unauthorized", err.Error())
@@ -129,6 +146,8 @@ func (s *statusRecorder) WriteHeader(code int) {
 func (s *Server) audit(r *http.Request, c caller, note *auditNote, status int) {
 	actor := "admin"
 	switch {
+	case c.user != "":
+		actor = "user:" + c.user
 	case c.keyID != 0:
 		actor = "key:" + c.prefix
 	case c.keyless:
@@ -151,6 +170,9 @@ func (s *Server) authenticate(r *http.Request, adminHash [32]byte, open bool) (c
 	admin := caller{admin: true, appID: store.DefaultAppID, app: "default"}
 	header := r.Header.Get("Authorization")
 	if header == "" {
+		if c, ok := s.sessionCaller(r); ok {
+			return c, nil
+		}
 		if open {
 			admin.keyless = true
 			return admin, nil

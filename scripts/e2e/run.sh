@@ -300,6 +300,26 @@ for _ in 1 2 3 4 5; do curl -s -o /dev/null "${A[@]}" "$API/jobs"; done
 check "rate limit → 429 with Retry-After" eq "$(curl -s -o /dev/null -w '%{http_code}' "${A[@]}" "$API/jobs")" 429
 check "/health is never limited" eq "$(status "$API/health")" 200
 
+echo "--- dashboard and users"
+stop_server -TERM
+RATE_LIMIT_PER_MINUTE=0 ADMIN_EMAIL=owner@example.com ADMIN_PASSWORD='correct horse battery' start_server
+JAR=$WORK/cookies
+check "/ redirects to the dashboard" eq "$(curl -s -o /dev/null -w '%{redirect_url}' "$API/")" "$API/ui/"
+check "dashboard page is served with a CSP" test "$(curl -s -D - "$API/ui/" | grep -ci 'content-security-policy\|id="root"')" -ge 2
+check "dashboard script is served" eq "$(curl -s -o /dev/null -w '%{http_code}' "$API/ui/$(curl -s "$API/ui/" | grep -o 'assets/[^"]*\.js' | head -1)")" 200
+check "wrong password → 401" eq "$(status -X POST "$API/login" -d '{"email":"owner@example.com","password":"not the password"}')" 401
+check "first owner from ADMIN_EMAIL logs in" eq "$(curl -s -c "$JAR" -X POST "$API/login" -d '{"email":"owner@example.com","password":"correct horse battery"}' | json 'd["role"]')" owner
+check "session cookie works" eq "$(curl -s -b "$JAR" "$API/me" | json 'd["user"]["email"]')" owner@example.com
+check "cookie change without X-Requested-By → 403" eq "$(status -b "$JAR" -X POST "$API/users" -d '{"email":"v@example.com","password":"viewer password 1","role":"viewer"}')" 403
+check "owner adds a viewer → 201" eq "$(status -b "$JAR" -H 'X-Requested-By: e2e' -X POST "$API/users" -d '{"email":"v@example.com","password":"viewer password 1","role":"viewer"}')" 201
+VJAR=$WORK/vcookies
+curl -s -c "$VJAR" -X POST "$API/login" -d '{"email":"v@example.com","password":"viewer password 1"}' >/dev/null
+check "viewer can read jobs" eq "$(status -b "$VJAR" "$API/jobs")" 200
+check "viewer cannot create jobs → 403" eq "$(status -b "$VJAR" -H 'X-Requested-By: e2e' -X POST "$API/jobs" -d "$(echo '{"name":"x","runAt":"2099-01-01T00:00:00Z","type":"http","http":{"url":"http://a.b"}}')")" 403
+check "viewer cannot see signing secrets → 403" eq "$(status -b "$VJAR" "$API/applications/default/signing-secret")" 403
+check "logout ends the session" eq "$(curl -s -b "$JAR" -H 'X-Requested-By: e2e' -X POST "$API/logout" >/dev/null; status -b "$JAR" "$API/jobs")" 401
+check "the password is not in the database" eq "$(grep -c 'correct horse battery' "$DB_PATH" 2>/dev/null)" 0
+
 echo "--- LOCAL_DEV"
 stop_server -TERM
 export LOCAL_DEV=true
