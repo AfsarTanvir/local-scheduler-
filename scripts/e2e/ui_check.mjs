@@ -134,6 +134,20 @@ check('answer uses the tool result', await until(`document.querySelector('.chat 
 check('answer says which tool it used', await js(`document.querySelector('.chat .turn.assistant')?.innerText.includes('looked at: list_jobs')`))
 await shot('assistant')
 
+// A proposed change: nothing happens until Confirm; the audit log marks it.
+await js(`(() => { const el = document.querySelector('textarea[aria-label="Question"]'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, 'please pause the weekday reminder'); el.dispatchEvent(new Event('input', { bubbles: true })); return true })()`)
+await js(`[...document.querySelectorAll('.ask button')].find((b) => b.textContent === 'Ask').click(); true`)
+check('proposal shown with Confirm', await until(`[...document.querySelectorAll('.chat .action')].some((a) => a.innerText.includes('Pause job "UI check: weekday reminder"') && a.querySelector('button')?.textContent === 'Confirm')`, 10000))
+const before = await js(`fetch('/jobs').then((r) => r.json())`)
+check('not paused before Confirm', before.find((j) => j.name === 'UI check: weekday reminder')?.enabled === true)
+await js(`[...document.querySelectorAll('.chat .action button')].find((b) => b.textContent === 'Confirm').click(); true`)
+check('Confirm reports done', await until(`document.querySelector('.chat .action')?.innerText.includes('Done')`))
+const after = await js(`fetch('/jobs').then((r) => r.json())`)
+check('paused after Confirm', after.find((j) => j.name === 'UI check: weekday reminder')?.enabled === false)
+const audit = await js(`fetch('/audit').then((r) => r.json())`)
+check('audit log says it came via the assistant', audit.some((e) => e.actor === 'ai:user:owner@ui.test' && e.action === 'POST /jobs/{id}/pause'), JSON.stringify(audit.slice(0, 2)))
+await shot('assistant-action')
+
 console.log(`\nRESULT: ${pass} passed, ${fail} failed`)
 ws.close()
 process.exit(fail ? 1 : 0)
