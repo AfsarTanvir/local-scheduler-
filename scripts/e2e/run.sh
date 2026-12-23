@@ -147,6 +147,9 @@ check "PUT /codes/x creates → 201" eq "$(status -X PUT "$API/codes/report:dail
 REPORT=$(curl -s "$API/codes/report:daily" | json 'd["id"]')
 check "PUT again replaces, same id → 200" eq "$(status -X PUT "$API/codes/report:daily" -d "{\"name\":\"report\",\"schedule\":\"@hourly\",\"type\":\"http\",\"http\":{\"url\":\"$FAKE/report\"}}")" 200
 check "replaced job keeps its id and has the new schedule" eq "$(curl -s "$API/codes/report:daily" | json 'd["id"], d["schedule"]')" "$REPORT @hourly"
+check "PATCH changes only the name" eq "$(curl -s -X PATCH "$API/jobs/$REPORT" -d '{"name":"report, renamed"}' | json 'd["id"], d["name"], d["schedule"]')" "$REPORT report, renamed @hourly"
+check "PATCH with a bad schedule → 400, job unchanged" eq "$(status -X PATCH "$API/jobs/$REPORT" -d '{"schedule":"nope"}') $(curl -s "$API/jobs/$REPORT" | json 'd["schedule"]')" "400 @hourly"
+check "GET /jobs?limit=1 sends X-Next-After" test "$(curl -s -D - -o /dev/null "$API/jobs?limit=1" | grep -ci '^x-next-after:')" -eq 1
 check "POST /jobs with a taken code → 409" eq "$(status -X POST "$API/jobs" -d "{\"code\":\"report:daily\",\"name\":\"x\",\"schedule\":\"@daily\",\"type\":\"http\",\"http\":{\"url\":\"$FAKE/x\"}}")" 409
 FIRE=$(python3 -c 'import datetime as d; print((d.datetime.now(d.timezone.utc) + d.timedelta(seconds=2)).strftime("%Y-%m-%dT%H:%M:%S.000Z"))')
 LATER=$(python3 -c 'import datetime as d; print((d.datetime.now(d.timezone.utc) + d.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z"))')
