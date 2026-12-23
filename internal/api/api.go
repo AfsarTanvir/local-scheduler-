@@ -6,6 +6,7 @@ package api
 import (
 	_ "embed"
 	"encoding/json"
+	"github.com/AfsarTanvir/local-scheduler-/internal/ai"
 	"net/http"
 	"net/url"
 	"slices"
@@ -44,6 +45,9 @@ type Server struct {
 	// SecureCookies marks the session cookie Secure even without TLS here,
 	// for servers behind a proxy that does TLS.
 	SecureCookies bool
+
+	// AI is the assistant's model provider; nil when the assistant is off.
+	AI ai.Provider
 }
 
 // SetRateLimit allows each key (or address, without a key) perMinute
