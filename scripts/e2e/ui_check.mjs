@@ -1,6 +1,6 @@
 // Drives headless Chrome against a running scheduler and checks the dashboard:
 // login page, the New job form (preview, bad cron, broken JSON, what is saved,
-// one-time jobs) and the role menu on the Users page. Started by ui.sh.
+// one-time jobs), the role menu on the Users page and the Overview. Started by ui.sh.
 // Usage: node ui_check.mjs <debugPort> <base> <screenshotDir>
 import { writeFileSync } from 'node:fs'
 
@@ -112,6 +112,15 @@ check('role change confirmed in the page', await until(`document.body.innerText.
 const users = await js(`fetch('/users').then((r) => r.json())`)
 check('viewer@ui.test is owner on the server', users.find((u) => u.email === 'viewer@ui.test')?.role === 'owner', JSON.stringify(users))
 await shot('users-after-role')
+
+// Overview: now-tiles, next jobs, range and top-jobs selects.
+await js(`location.hash = '#/'; true`)
+check('Overview has a Running now tile', await until(`document.body.innerText.includes('Running now')`))
+check('Next to run lists the new job', await until(`[...document.querySelectorAll('h2')].find((h) => h.textContent === 'Next to run')?.parentElement.innerText.includes('UI check: weekday reminder')`))
+await js(`(() => { const el = document.querySelector('select[aria-label="Range"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, '7d'); el.dispatchEvent(new Event('change', { bubbles: true })); return true })()`)
+check('range select relabels the tiles', await until(`document.body.innerText.includes('Runs, last 7 days')`))
+check('Top jobs table has a sort select', await js(`!!document.querySelector('select[aria-label="Top jobs by"]')`))
+await shot('overview')
 
 console.log(`\nRESULT: ${pass} passed, ${fail} failed`)
 ws.close()
