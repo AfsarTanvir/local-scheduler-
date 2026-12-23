@@ -174,6 +174,23 @@ var migrations = []string{
 	);
 	CREATE INDEX audit_app_at ON audit_log (application_id, at); -- one application, from/to
 	CREATE INDEX audit_at ON audit_log (at);                     -- all applications, from/to`,
+
+	// 10: dashboard users and their login sessions. Only a hash of the
+	// password (PBKDF2) and of the session token (SHA-256) is stored.
+	`CREATE TABLE users (
+		id            INTEGER PRIMARY KEY,
+		email         TEXT NOT NULL UNIQUE COLLATE NOCASE,
+		password_hash TEXT NOT NULL,
+		role          TEXT NOT NULL CHECK (role IN ('owner', 'viewer')),
+		created_at    INTEGER NOT NULL,
+		disabled_at   INTEGER
+	);
+	CREATE TABLE sessions (
+		token_hash BLOB PRIMARY KEY,
+		user_id    INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+		expires_at INTEGER NOT NULL
+	) WITHOUT ROWID;
+	CREATE INDEX sessions_user ON sessions (user_id);`,
 }
 
 // ms returns SQL that converts a time stored as text by migrations 1 and 2

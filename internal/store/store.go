@@ -87,6 +87,7 @@ type Store interface {
 
 	Apps    // applications and their API keys; see apps.go
 	History // runs across jobs and the audit log; see history.go
+	Users   // dashboard users and sessions; see users.go
 	Close() error
 }
 
