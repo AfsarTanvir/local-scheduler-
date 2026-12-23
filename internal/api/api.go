@@ -27,7 +27,7 @@ var openAPISpec []byte
 const maxBodyBytes = 1 << 20 // 1 MB
 
 type Server struct {
-	store      *store.Store
+	store      store.Store
 	sched      *scheduler.Scheduler
 	allowShell bool   // shell jobs run commands on this machine, so they are opt-in
 	apiKey     string // when set, every route except /health and /openapi.yaml needs it
@@ -35,7 +35,7 @@ type Server struct {
 
 // New returns the API. An empty apiKey leaves the API open, which is fine
 // when only this machine can reach it.
-func New(st *store.Store, sched *scheduler.Scheduler, allowShell bool, apiKey string) *Server {
+func New(st store.Store, sched *scheduler.Scheduler, allowShell bool, apiKey string) *Server {
 	return &Server{store: st, sched: sched, allowShell: allowShell, apiKey: apiKey}
 }
 

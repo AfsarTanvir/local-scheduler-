@@ -27,7 +27,7 @@ func fakeRun(ctx context.Context, j job.Job) job.Run {
 }
 
 // openStore opens a database in a temporary directory that is deleted after the test.
-func openStore(t *testing.T) *store.Store {
+func openStore(t *testing.T) store.Store {
 	t.Helper()
 	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
 	if err != nil {

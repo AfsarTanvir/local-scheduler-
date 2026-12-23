@@ -1,5 +1,7 @@
-// Package store saves jobs in a SQLite database file, so they survive
-// restarts. It is safe for concurrent use.
+// Package store keeps jobs and their run history. Store is what the rest
+// of the program uses; SQLite is the implementation that saves everything
+// in one database file, so it survives restarts. Both are safe for
+// concurrent use.
 package store
 
 import (
@@ -21,13 +23,44 @@ var ErrNotFound = errors.New("job not found")
 // keepRuns is how many runs of each job are kept in the history.
 const keepRuns = 100
 
-type Store struct {
+// Store keeps jobs and their run history. Every method is safe for
+// concurrent use. SQLite implements it; another database (PostgreSQL)
+// can be added later without changing the scheduler or the API.
+type Store interface {
+	// Add saves a new job. Adding an id that exists is an error.
+	Add(j job.Job) error
+	// Get returns the job with the given id, or ErrNotFound.
+	Get(id string) (job.Job, error)
+	// List returns all jobs, oldest first; never nil.
+	List() ([]job.Job, error)
+	// Due returns the enabled jobs whose next run time is at or before now.
+	Due(now time.Time) ([]job.Job, error)
+	// Delete removes a job and its run history, or returns ErrNotFound.
+	Delete(id string) error
+	// Update changes a job atomically: fn gets the current job, and the
+	// change is saved only if fn returns nil.
+	Update(id string, fn func(*job.Job) error) (job.Job, error)
+	// StartRun records that a run has started and returns its id.
+	StartRun(jobID string, startedAt time.Time) (int64, error)
+	// FinishRun saves the result of a run, sets the job's lastRun and
+	// frees the job, in one step.
+	FinishRun(jobID string, r job.Run) error
+	// RecoverInterrupted marks runs left "running" by a crash as failed
+	// and frees their jobs. Call it before the scheduler starts.
+	RecoverInterrupted(now time.Time) (int, error)
+	// Runs returns up to limit runs of a job, newest first.
+	Runs(jobID string, limit int) ([]job.Run, error)
+	Close() error
+}
+
+// SQLite is a Store in a SQLite database file.
+type SQLite struct {
 	db *sql.DB
 }
 
 // Open opens the database file at path, creating it if needed, and brings
 // its schema up to date.
-func Open(path string) (*Store, error) {
+func Open(path string) (*SQLite, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
@@ -48,15 +81,15 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
-	return &Store{db: db}, nil
+	return &SQLite{db: db}, nil
 }
 
-func (s *Store) Close() error {
+func (s *SQLite) Close() error {
 	return s.db.Close()
 }
 
 // Add saves a new job.
-func (s *Store) Add(j job.Job) error {
+func (s *SQLite) Add(j job.Job) error {
 	vals, err := jobValues(j)
 	if err != nil {
 		return err
@@ -66,19 +99,20 @@ func (s *Store) Add(j job.Job) error {
 }
 
 // Get returns the job with the given id.
-func (s *Store) Get(id string) (job.Job, error) {
+func (s *SQLite) Get(id string) (job.Job, error) {
 	return getJob(s.db, id)
 }
 
 // List returns all jobs, oldest first. It never returns nil,
 // so an empty list is encoded as [] in JSON.
-func (s *Store) List() ([]job.Job, error) {
+func (s *SQLite) List() ([]job.Job, error) {
 	return s.queryJobs(`SELECT ` + jobColumns + ` FROM jobs ORDER BY created_at, id`)
 }
 
 // Due returns the enabled jobs whose next run time is at or before now.
-// The index on next_run_at keeps this fast with many jobs.
-func (s *Store) Due(now time.Time) ([]job.Job, error) {
+// The partial index jobs_due holds only enabled jobs, so this stays fast
+// with many jobs, paused ones included.
+func (s *SQLite) Due(now time.Time) ([]job.Job, error) {
 	return s.queryJobs(`SELECT `+jobColumns+` FROM jobs
 		WHERE enabled = 1 AND next_run_at <= ?
 		ORDER BY next_run_at`, formatTime(now))
@@ -87,7 +121,7 @@ func (s *Store) Due(now time.Time) ([]job.Job, error) {
 // queryJobs runs a query that selects jobColumns and reads all rows.
 // Rows are read completely before returning, which matters with a
 // single connection: an open result would block every other call.
-func (s *Store) queryJobs(query string, args ...any) ([]job.Job, error) {
+func (s *SQLite) queryJobs(query string, args ...any) ([]job.Job, error) {
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
@@ -106,7 +140,7 @@ func (s *Store) queryJobs(query string, args ...any) ([]job.Job, error) {
 }
 
 // Delete removes the job with the given id.
-func (s *Store) Delete(id string) error {
+func (s *SQLite) Delete(id string) error {
 	res, err := s.db.Exec(`DELETE FROM jobs WHERE id = ?`, id)
 	if err != nil {
 		return err
@@ -120,7 +154,7 @@ func (s *Store) Delete(id string) error {
 // Update changes a job atomically. fn gets the current job; the change is
 // saved only if fn returns nil. Read, fn and write happen in one
 // transaction, so no other change can happen in between.
-func (s *Store) Update(id string, fn func(*job.Job) error) (job.Job, error) {
+func (s *SQLite) Update(id string, fn func(*job.Job) error) (job.Job, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return job.Job{}, err
@@ -148,7 +182,7 @@ func (s *Store) Update(id string, fn func(*job.Job) error) (job.Job, error) {
 }
 
 // StartRun records that a run of the job has started and returns the run's id.
-func (s *Store) StartRun(jobID string, startedAt time.Time) (int64, error) {
+func (s *SQLite) StartRun(jobID string, startedAt time.Time) (int64, error) {
 	res, err := s.db.Exec(`INSERT INTO runs (job_id, started_at, status) VALUES (?, ?, ?)`,
 		jobID, formatTime(startedAt), job.StatusRunning)
 	if err != nil {
@@ -160,7 +194,7 @@ func (s *Store) StartRun(jobID string, startedAt time.Time) (int64, error) {
 // FinishRun saves the result of run r (r.ID from StartRun): it updates the
 // history row, sets the job's lastRun and running=false, and deletes old
 // history. All in one transaction, so they never disagree.
-func (s *Store) FinishRun(jobID string, r job.Run) error {
+func (s *SQLite) FinishRun(jobID string, r job.Run) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -199,7 +233,7 @@ func finishRun(tx *sql.Tx, jobID string, r job.Run) error {
 // marked "running" were interrupted: they are marked failed. Jobs still
 // marked running are freed so their next run can start.
 // It returns the number of interrupted runs.
-func (s *Store) RecoverInterrupted(now time.Time) (int, error) {
+func (s *SQLite) RecoverInterrupted(now time.Time) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
@@ -217,15 +251,12 @@ func (s *Store) RecoverInterrupted(now time.Time) (int, error) {
 	}
 	for rows.Next() {
 		var it interrupted
-		var startedAt string
+		var startedAt int64
 		if err := rows.Scan(&it.run.ID, &it.jobID, &startedAt); err != nil {
 			rows.Close()
 			return 0, err
 		}
-		if it.run.StartedAt, err = parseTime(startedAt); err != nil {
-			rows.Close()
-			return 0, err
-		}
+		it.run.StartedAt = parseTime(startedAt)
 		list = append(list, it)
 	}
 	rows.Close()
@@ -250,7 +281,7 @@ func (s *Store) RecoverInterrupted(now time.Time) (int, error) {
 }
 
 // Runs returns up to limit runs of a job, newest first.
-func (s *Store) Runs(jobID string, limit int) ([]job.Run, error) {
+func (s *SQLite) Runs(jobID string, limit int) ([]job.Run, error) {
 	if _, err := s.Get(jobID); err != nil {
 		return nil, err
 	}
@@ -265,19 +296,15 @@ func (s *Store) Runs(jobID string, limit int) ([]job.Run, error) {
 	for rows.Next() {
 		var (
 			r          job.Run
-			startedAt  string
-			finishedAt sql.NullString
+			startedAt  int64
+			finishedAt sql.NullInt64
 		)
 		if err := rows.Scan(&r.ID, &startedAt, &finishedAt, &r.Status, &r.Output, &r.Error); err != nil {
 			return nil, err
 		}
-		if r.StartedAt, err = parseTime(startedAt); err != nil {
-			return nil, err
-		}
+		r.StartedAt = parseTime(startedAt)
 		if finishedAt.Valid {
-			if r.FinishedAt, err = parseTime(finishedAt.String); err != nil {
-				return nil, err
-			}
+			r.FinishedAt = parseTime(finishedAt.Int64)
 		}
 		runs = append(runs, r)
 	}
@@ -325,9 +352,11 @@ func jobValues(j job.Job) ([]any, error) {
 // scanJob reads one row of jobColumns.
 func scanJob(row interface{ Scan(...any) error }) (job.Job, error) {
 	var (
-		j                  job.Job
-		spec, createdAt    string
-		nextRunAt, lastRun sql.NullString
+		j         job.Job
+		spec      string
+		createdAt int64
+		nextRunAt sql.NullInt64
+		lastRun   sql.NullString
 	)
 	if err := row.Scan(&j.ID, &spec, &j.Enabled, &j.Running, &nextRunAt, &lastRun, &createdAt); err != nil {
 		return job.Job{}, err
@@ -336,10 +365,7 @@ func scanJob(row interface{ Scan(...any) error }) (job.Job, error) {
 		return job.Job{}, fmt.Errorf("job %s: read spec: %w", j.ID, err)
 	}
 	if nextRunAt.Valid {
-		t, err := parseTime(nextRunAt.String)
-		if err != nil {
-			return job.Job{}, err
-		}
+		t := parseTime(nextRunAt.Int64)
 		j.NextRunAt = &t
 	}
 	if lastRun.Valid {
@@ -348,20 +374,18 @@ func scanJob(row interface{ Scan(...any) error }) (job.Job, error) {
 			return job.Job{}, fmt.Errorf("job %s: read last run: %w", j.ID, err)
 		}
 	}
-	var err error
-	j.CreatedAt, err = parseTime(createdAt)
-	return j, err
+	j.CreatedAt = parseTime(createdAt)
+	return j, nil
 }
 
-// timeFormat stores times as fixed-width UTC text. Because every value has
-// the same length and order of fields, comparing the strings in SQL
-// (next_run_at <= ?) gives the same result as comparing the times.
-const timeFormat = "2006-01-02T15:04:05.000000000Z"
+// Times are stored as INTEGER Unix milliseconds (UTC): smaller than text,
+// compared as numbers in SQL, and the same as BIGINT in PostgreSQL.
+// Anything finer than a millisecond is dropped.
 
-func formatTime(t time.Time) string {
-	return t.UTC().Format(timeFormat)
+func formatTime(t time.Time) int64 {
+	return t.UnixMilli()
 }
 
-func parseTime(s string) (time.Time, error) {
-	return time.Parse(timeFormat, s)
+func parseTime(ms int64) time.Time {
+	return time.UnixMilli(ms).UTC()
 }

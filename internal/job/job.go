@@ -94,7 +94,7 @@ func New(spec Spec, now time.Time) (Job, error) {
 		Spec:      spec,
 		Enabled:   true,
 		NextRunAt: spec.FirstRun(now),
-		CreatedAt: now.UTC(),
+		CreatedAt: now.UTC().Truncate(time.Millisecond), // stored to the millisecond
 	}, nil
 }
 
@@ -159,6 +159,12 @@ func (s Spec) withDefaults() Spec {
 	}
 	if s.TimeoutSeconds == 0 {
 		s.TimeoutSeconds = DefaultTimeoutSeconds
+	}
+	if s.RunAt != nil {
+		// Times are stored to the millisecond; drop the rest now, so the
+		// job looks the same before and after it is saved.
+		t := s.RunAt.Truncate(time.Millisecond)
+		s.RunAt = &t
 	}
 	if s.HTTP != nil {
 		h := *s.HTTP // copy, so the caller's value is not changed

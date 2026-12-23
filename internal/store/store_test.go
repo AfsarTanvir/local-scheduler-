@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"reflect"
@@ -13,7 +14,7 @@ import (
 
 // openTemp opens a new database in a temporary directory that is
 // deleted after the test.
-func openTemp(t *testing.T) (*Store, string) {
+func openTemp(t *testing.T) (*SQLite, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "data", "test.db")
 	s, err := Open(path)
@@ -114,7 +115,7 @@ func TestUpdateSavesOnlyOnSuccess(t *testing.T) {
 		t.Fatal("change was saved even though fn returned an error")
 	}
 
-	next := time.Now().UTC()
+	next := time.Now().UTC().Truncate(time.Millisecond)
 	updated, err := s.Update("a", func(j *job.Job) error {
 		j.Enabled = false
 		j.NextRunAt = &next
@@ -173,18 +174,93 @@ func TestJobsSurviveReopen(t *testing.T) {
 	}
 }
 
-func TestTimeFormatSortsLikeTime(t *testing.T) {
+func TestTimeFormat(t *testing.T) {
 	a := time.Date(2026, 10, 3, 9, 0, 0, 0, time.UTC)
-	b := a.Add(time.Nanosecond)
-	c := time.Date(2026, 10, 3, 15, 0, 0, 0, time.FixedZone("Dhaka", 6*3600)) // 09:00 UTC + 0
+	b := a.Add(time.Millisecond)
+	c := time.Date(2026, 10, 3, 15, 0, 0, 0, time.FixedZone("Dhaka", 6*3600)) // 09:00 UTC
 	if !(formatTime(a) < formatTime(b)) {
-		t.Fatal("string order differs from time order")
+		t.Fatal("number order differs from time order")
 	}
 	if formatTime(a) != formatTime(c) {
-		t.Fatal("same instant in different zones should format the same")
+		t.Fatal("same instant in different zones should be the same number")
 	}
-	if got, _ := parseTime(formatTime(b)); !got.Equal(b) {
-		t.Fatal("parse(format(t)) != t")
+	if got := parseTime(formatTime(b)); !got.Equal(b) || got.Location() != time.UTC {
+		t.Fatalf("parse(format(t)) = %v, want %v in UTC", got, b)
+	}
+	if got := parseTime(formatTime(b.Add(999 * time.Microsecond))); !got.Equal(b) {
+		t.Fatalf("less than a millisecond should be dropped, got %v", got)
+	}
+}
+
+// TestMigrateTextTimes opens a database written by the previous version
+// (times as text) and checks the data is kept and converted.
+func TestMigrateTextTimes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		migrations[0],
+		migrations[1],
+		`PRAGMA user_version = 2`,
+		`INSERT INTO jobs VALUES ('a', '{"name":"a"}', 1, 0, '2026-10-03T12:00:00.123456789Z', NULL, '2026-10-01T08:30:00.000000000Z')`,
+		`INSERT INTO jobs VALUES ('b', '{"name":"b"}', 0, 0, NULL, NULL, '2026-10-02T00:00:00.000000000Z')`,
+		`INSERT INTO runs (job_id, started_at, finished_at, status) VALUES ('a', '2026-10-03T11:00:00.000000000Z', '2026-10-03T11:00:01.500000000Z', 'success')`,
+		`INSERT INTO runs (job_id, started_at, finished_at, status) VALUES ('a', '2026-10-03T11:30:00.000000000Z', NULL, 'running')`,
+		`INSERT INTO runs (job_id, started_at, status) VALUES ('b', '2026-10-03T11:40:00.000000000Z', 'success')`,
+		`DELETE FROM runs WHERE job_id = 'b'`, // id 3 was used once and must never come back
+	} {
+		if _, err := old.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	old.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	a, err := s.Get("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := time.Date(2026, 10, 3, 12, 0, 0, 123_000_000, time.UTC); a.NextRunAt == nil || !a.NextRunAt.Equal(want) {
+		t.Fatalf("next run = %v, want %v", a.NextRunAt, want)
+	}
+	if want := time.Date(2026, 10, 1, 8, 30, 0, 0, time.UTC); !a.CreatedAt.Equal(want) {
+		t.Fatalf("created = %v, want %v", a.CreatedAt, want)
+	}
+	if b, _ := s.Get("b"); b.NextRunAt != nil || b.Enabled {
+		t.Fatalf("b changed: %+v", b)
+	}
+
+	runs, err := s.Runs("a", 10)
+	if err != nil || len(runs) != 2 {
+		t.Fatalf("runs = %+v, %v", runs, err)
+	}
+	if !runs[0].FinishedAt.IsZero() || runs[0].Status != job.StatusRunning {
+		t.Fatalf("running run changed: %+v", runs[0])
+	}
+	if want := time.Date(2026, 10, 3, 11, 0, 1, 500_000_000, time.UTC); !runs[1].FinishedAt.Equal(want) {
+		t.Fatalf("finished = %v, want %v", runs[1].FinishedAt, want)
+	}
+
+	if id, _ := s.StartRun("a", time.Now()); id != 4 {
+		t.Fatalf("new run id = %d, want 4 (ids of deleted runs are not reused)", id)
+	}
+	if due, _ := s.Due(time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)); len(due) != 1 || due[0].ID != "a" {
+		t.Fatalf("Due after migration = %+v", due)
+	}
+
+	// Foreign keys are on again: deleting a job deletes its runs.
+	s.Delete("a")
+	var n int
+	s.db.QueryRow(`SELECT count(*) FROM runs`).Scan(&n)
+	if n != 0 {
+		t.Fatalf("%d runs left after deleting their job", n)
 	}
 }
 

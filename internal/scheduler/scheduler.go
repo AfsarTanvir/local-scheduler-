@@ -33,7 +33,7 @@ const tickInterval = time.Second
 type RunFunc func(ctx context.Context, j job.Job) job.Run
 
 type Scheduler struct {
-	store *store.Store
+	store store.Store
 	run   RunFunc
 
 	ctx    context.Context    // passed to runs; canceled to force-stop them
@@ -46,7 +46,7 @@ type Scheduler struct {
 	running sync.WaitGroup // counts runs in progress
 }
 
-func New(st *store.Store, run RunFunc) *Scheduler {
+func New(st store.Store, run RunFunc) *Scheduler {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Scheduler{
 		store:  st,
