@@ -98,7 +98,23 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_group", `groupBy must be "app", "job" or "hour"`)
 		return
 	}
-	rows, err := s.store.Stats(store.StatsFilter{AppID: appID, JobID: r.URL.Query().Get("job"), From: from, To: to, GroupBy: group})
+	sort := r.URL.Query().Get("sort")
+	switch sort {
+	case "", "runs", "failures", "retries", "totalMs", "maxMs", "avgMs":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_sort", "sort must be runs, failures, retries, totalMs, maxMs or avgMs")
+		return
+	}
+	n := 0
+	if v := r.URL.Query().Get("limit"); v != "" {
+		var err error
+		if n, err = strconv.Atoi(v); err != nil || n < 1 || n > 500 {
+			writeError(w, http.StatusBadRequest, "invalid_limit", "limit must be a number from 1 to 500")
+			return
+		}
+	}
+	rows, err := s.store.Stats(store.StatsFilter{AppID: appID, JobID: r.URL.Query().Get("job"), From: from, To: to,
+		GroupBy: group, Sort: sort, Limit: n})
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -156,4 +172,28 @@ func (s *Server) auditLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, entries)
+}
+
+// status returns what is going on now: runs in progress, runs waiting to
+// retry, paused jobs and the next jobs due (?next=, 1 to 100, default 10).
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	appID, ok := s.appFilter(w, r)
+	if !ok {
+		return
+	}
+	next := 10
+	if v := r.URL.Query().Get("next"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 100 {
+			writeError(w, http.StatusBadRequest, "invalid_next", "next must be a number from 1 to 100")
+			return
+		}
+		next = n
+	}
+	snap, err := s.store.Snapshot(appID, next)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
 }

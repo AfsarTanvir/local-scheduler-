@@ -104,6 +104,7 @@ func (s *Server) Handler() http.Handler {
 
 	// Usage, runs across jobs and the audit log, for dashboards.
 	mux.HandleFunc("GET /stats", s.requireKey(s.stats))
+	mux.HandleFunc("GET /status", s.requireKey(s.status))
 	mux.HandleFunc("GET /runs", s.requireKey(s.findRuns))
 	mux.HandleFunc("GET /audit", s.requireKey(s.auditLog))
 
