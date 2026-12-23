@@ -112,6 +112,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /status", s.requireKey(s.status))
 	mux.HandleFunc("POST /assistant", s.requireKey(s.assistant))
 	mux.HandleFunc("GET /runs", s.requireKey(s.findRuns))
+	mux.HandleFunc("DELETE /runs", s.requireKey(s.clearRuns))
 	mux.HandleFunc("GET /audit", s.requireKey(s.auditLog))
 
 	// Dashboard users. Login is public (rate limited per address).
