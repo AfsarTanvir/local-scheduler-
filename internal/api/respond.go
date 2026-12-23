@@ -30,6 +30,12 @@ func writeStoreError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, store.ErrAppNotFound), errors.Is(err, store.ErrKeyNotFound):
+		writeError(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, store.ErrAppExists):
+		writeError(w, http.StatusConflict, "app_exists", err.Error())
+	case errors.Is(err, store.ErrCodeTaken):
+		writeError(w, http.StatusConflict, "code_taken", err.Error())
 	case errors.Is(err, scheduler.ErrAlreadyRunning):
 		writeError(w, http.StatusConflict, "already_running", err.Error())
 	case errors.Is(err, scheduler.ErrStopped):
