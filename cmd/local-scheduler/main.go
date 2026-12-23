@@ -73,6 +73,17 @@ func main() {
 	apiServer := api.New(st, sched, allowShell, apiKey)
 	apiServer.LocalDev = localDev
 	apiServer.SetRateLimit(rateLimit)
+	apiServer.SecureCookies = os.Getenv("SECURE_COOKIES") == "true"
+	if email := os.Getenv("ADMIN_EMAIL"); email != "" {
+		created, err := api.EnsureOwner(st, email, os.Getenv("ADMIN_PASSWORD"))
+		if err != nil {
+			slog.Error("cannot create the first dashboard user from ADMIN_EMAIL / ADMIN_PASSWORD", "err", err)
+			os.Exit(1)
+		}
+		if created {
+			slog.Info("created dashboard owner; you can unset ADMIN_PASSWORD now", "email", email)
+		}
+	}
 	if localDev && !isLoopback(listenAddr) {
 		slog.Warn("LOCAL_DEV=true and listening on every interface: other machines on the network can manage jobs without a key; set LISTEN_ADDR=127.0.0.1:"+port+" unless containers must reach it", "addr", listenAddr)
 	}
