@@ -27,7 +27,10 @@ func runHTTP(ctx context.Context, j job.Job, status *int) (string, error) {
 	info, _ := job.RunInfoFrom(ctx)
 	signRequest(req, j.ID, j.Code, info.RunID, info.Secrets, t.Body, time.Now())
 
-	resp, err := http.DefaultClient.Do(req)
+	if err := CheckURL(req.URL); err != nil {
+		return "", err
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
