@@ -132,3 +132,7 @@ textarea { font: inherit; color: var(--text-primary); background: var(--surface-
 .chat .examples { display: flex; flex-wrap: wrap; gap: 8px; }
 .ask { display: flex; gap: 8px; align-items: flex-end; margin-top: 10px; }
 .ask textarea { flex: 1; }
+.chat .action { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 8px; display: flex; flex-direction: column; gap: 6px; }
+.chat .action.danger { border-color: var(--critical); }
+.chat .action .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.chat .action code { user-select: all; word-break: break-all; }
