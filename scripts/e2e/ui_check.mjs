@@ -1,6 +1,6 @@
 // Drives headless Chrome against a running scheduler and checks the dashboard:
 // login page, the New job form (preview, bad cron, broken JSON, what is saved,
-// one-time jobs), the role menu on the Users page and the Overview. Started by ui.sh.
+// one-time jobs), the role menu on the Users page, the Overview and the Assistant. Started by ui.sh.
 // Usage: node ui_check.mjs <debugPort> <base> <screenshotDir>
 import { writeFileSync } from 'node:fs'
 
@@ -121,6 +121,18 @@ await js(`(() => { const el = document.querySelector('select[aria-label="Range"]
 check('range select relabels the tiles', await until(`document.body.innerText.includes('Runs, last 7 days')`))
 check('Top jobs table has a sort select', await js(`!!document.querySelector('select[aria-label="Top jobs by"]')`))
 await shot('overview')
+
+// Assistant page, against the fake provider: question, tool call, answer.
+check('Assistant menu shown when AI is on', await js(`[...document.querySelectorAll('nav a')].some((a) => a.textContent === 'Assistant')`))
+await js(`location.hash = '#/assistant'; true`)
+check('Assistant page shows example questions', await until(`document.querySelectorAll('.chat .examples button').length === 4`))
+await js(`(() => { const el = document.querySelector('textarea[aria-label="Question"]'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, 'what jobs are there?'); el.dispatchEvent(new Event('input', { bubbles: true })); return true })()`)
+await js(`[...document.querySelectorAll('.ask button')].find((b) => b.textContent === 'Ask').click(); true`)
+check('question shown', await until(`document.querySelector('.chat .turn.user')?.innerText.includes('what jobs are there?')`))
+check('answer uses the tool result', await until(`document.querySelector('.chat .turn.assistant')?.innerText.includes('UI check: weekday reminder')`, 10000),
+  await js(`document.querySelector('main').innerText.slice(0, 300)`))
+check('answer says which tool it used', await js(`document.querySelector('.chat .turn.assistant')?.innerText.includes('looked at: list_jobs')`))
+await shot('assistant')
 
 console.log(`\nRESULT: ${pass} passed, ${fail} failed`)
 ws.close()
