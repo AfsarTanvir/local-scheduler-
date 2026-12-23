@@ -5,3 +5,4 @@ data
 DEVLOG.md
 *.md
 !README.md
+web/node_modules
