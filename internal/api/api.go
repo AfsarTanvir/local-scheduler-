@@ -7,10 +7,12 @@ import (
 	_ "embed"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
 	"github.com/AfsarTanvir/local-scheduler-/internal/job"
+	"github.com/AfsarTanvir/local-scheduler-/internal/runner"
 	"github.com/AfsarTanvir/local-scheduler-/internal/scheduler"
 	"github.com/AfsarTanvir/local-scheduler-/internal/store"
 )
@@ -78,6 +80,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /applications/{app}/signing-secret", admin(s.rotateSecret))
 	mux.HandleFunc("GET /me/signing-secret", s.requireKey(s.mySecret))
 
+	// Usage, runs across jobs and the audit log, for dashboards.
+	mux.HandleFunc("GET /stats", s.requireKey(s.stats))
+	mux.HandleFunc("GET /runs", s.requireKey(s.findRuns))
+	mux.HandleFunc("GET /audit", s.requireKey(s.auditLog))
+
 	// Whoever is calling: lets an app check its key and see its application.
 	mux.HandleFunc("GET /me", s.requireKey(s.me))
 	return mux
@@ -95,6 +102,9 @@ func (s *Server) ownJob(w http.ResponseWriter, r *http.Request) (job.Job, bool) 
 	j, err := s.store.Get(r.PathValue("id"))
 	if err == nil && !callerOf(r).admin && j.AppID != callerOf(r).appID {
 		err = store.ErrNotFound
+	}
+	if err == nil {
+		auditApp(r, j.AppID)
 	}
 	if err != nil {
 		writeStoreError(w, err)
@@ -148,6 +158,14 @@ func (s *Server) newJob(w http.ResponseWriter, spec job.Spec, now time.Time) (jo
 		writeError(w, http.StatusBadRequest, "invalid_job", err.Error())
 		return job.Job{}, false
 	}
+	if j.HTTP != nil {
+		// Checked again on every call; this only reports it early.
+		u, _ := url.Parse(j.HTTP.URL)
+		if err := runner.CheckURL(u); err != nil {
+			writeError(w, http.StatusBadRequest, "target_blocked", err.Error())
+			return job.Job{}, false
+		}
+	}
 	return j, true
 }
 
@@ -180,6 +198,7 @@ func (s *Server) createJob(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		j.AppID, j.App = a.ID, a.Name
+		auditApp(r, a.ID)
 	}
 	if err := s.store.Add(j); err != nil {
 		writeStoreError(w, err)

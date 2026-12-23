@@ -25,7 +25,7 @@ import (
 type caller struct {
 	admin   bool
 	keyless bool   // let in without a key (open API or LOCAL_DEV)
-	prefix  string // the application key's prefix
+	prefix  string // the application key's prefix, for the audit log
 	appID   int64  // the application new jobs, codes and schedules belong to
 	app     string // its name
 	keyID   int64  // 0 for the admin
@@ -73,7 +73,63 @@ func (s *Server) requireKey(next http.HandlerFunc) http.HandlerFunc {
 			writeError(w, http.StatusUnauthorized, "unauthorized", err.Error())
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, c)))
+		ctx := context.WithValue(r.Context(), callerKey{}, c)
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			next(w, r.WithContext(ctx))
+			return
+		}
+		// Changes are written to the audit log, with the answer's status.
+		// Handlers that know which application a change is about (a job of
+		// another application, changed by the admin) set it in note.
+		note := &auditNote{appID: c.appID}
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next(rec, r.WithContext(context.WithValue(ctx, auditKey{}, note)))
+		s.audit(r, c, note, rec.status)
+	}
+}
+
+type auditKey struct{}
+
+// auditNote is what a handler adds to its audit entry.
+type auditNote struct {
+	appID int64
+}
+
+// auditApp records which application the change is about.
+func auditApp(r *http.Request, appID int64) {
+	if n, ok := r.Context().Value(auditKey{}).(*auditNote); ok {
+		n.appID = appID
+	}
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
+}
+
+// audit records a change. Refused requests (4xx) are recorded too: a key
+// trying other applications' jobs is worth seeing.
+func (s *Server) audit(r *http.Request, c caller, note *auditNote, status int) {
+	actor := "admin"
+	switch {
+	case c.keyID != 0:
+		actor = "key:" + c.prefix
+	case c.keyless:
+		actor = "local-dev"
+	}
+	action := r.Method + " " + r.URL.Path
+	if _, pattern, ok := strings.Cut(r.Pattern, " "); ok {
+		action = r.Method + " " + pattern
+	}
+	e := store.AuditEntry{At: time.Now(), AppID: note.appID, KeyID: c.keyID, Actor: actor,
+		Action: action, Target: r.URL.Path, Status: status}
+	if err := s.store.AddAudit(e); err != nil {
+		slog.Error("could not write audit log", "err", err, "action", action)
 	}
 }
 
@@ -143,6 +199,7 @@ func (s *Server) createApp(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	auditApp(r, a.ID)
 	w.Header().Set("Location", "/applications/"+a.Name)
 	writeJSON(w, http.StatusCreated, a)
 }
@@ -163,6 +220,7 @@ func (s *Server) appParam(w http.ResponseWriter, r *http.Request) (store.App, bo
 		writeStoreError(w, err)
 		return store.App{}, false
 	}
+	auditApp(r, a.ID)
 	return a, true
 }
 
