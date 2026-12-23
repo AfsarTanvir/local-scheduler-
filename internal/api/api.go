@@ -35,6 +35,14 @@ type Server struct {
 	// is set, for apps that call a local scheduler without one. A request
 	// that sends a key must still send a valid one.
 	LocalDev bool
+
+	limiter *limiter
+}
+
+// SetRateLimit allows each key (or address, without a key) perMinute
+// requests a minute. 0 turns the limit off. Call it before Handler.
+func (s *Server) SetRateLimit(perMinute int) {
+	s.limiter = newLimiter(perMinute)
 }
 
 // New returns the API. An empty apiKey leaves the API open, which is fine

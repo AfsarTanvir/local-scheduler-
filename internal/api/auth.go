@@ -68,6 +68,18 @@ func (s *Server) requireKey(next http.HandlerFunc) http.HandlerFunc {
 	open := s.apiKey == "" || s.LocalDev
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, err := s.authenticate(r, adminHash, open)
+		// Limit per key; per address for keyless and refused requests, so
+		// guessing keys is slow too.
+		who := "ip:" + clientIP(r)
+		if err == nil && c.keyID != 0 {
+			who = "key:" + strconv.FormatInt(c.keyID, 10)
+		} else if err == nil && !c.keyless {
+			who = "admin"
+		}
+		if ok, wait := s.limiter.allow(who, time.Now()); !ok {
+			tooMany(w, wait)
+			return
+		}
 		if err != nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="local-scheduler"`)
 			writeError(w, http.StatusUnauthorized, "unauthorized", err.Error())
