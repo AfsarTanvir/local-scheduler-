@@ -169,3 +169,23 @@ func TestHistoryAndOutputDefaults(t *testing.T) {
 		t.Fatal("storeOutput false ignored")
 	}
 }
+
+func TestPreviewRuns(t *testing.T) {
+	now := time.Date(2026, 12, 23, 22, 0, 0, 0, time.UTC) // 04:00 on the 24th in Dhaka
+	runs, err := PreviewRuns("0 9 * * 1-5", "Asia/Dhaka", now, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 9:00 Dhaka (UTC+6) is 03:00 UTC: Thu 24th, Fri 25th, then Mon 28th.
+	want := []string{"2026-12-24T03:00:00Z", "2026-12-25T03:00:00Z", "2026-12-28T03:00:00Z"}
+	for i, w := range want {
+		if runs[i].Format(time.RFC3339) != w {
+			t.Fatalf("run %d: got %v, want %s (all %v)", i, runs[i], w, runs)
+		}
+	}
+	for _, bad := range [][2]string{{"nope", ""}, {"* * * * *", "Mars/Base"}} {
+		if _, err := PreviewRuns(bad[0], bad[1], now, 5); err == nil {
+			t.Errorf("%v accepted", bad)
+		}
+	}
+}

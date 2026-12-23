@@ -171,6 +171,18 @@ func TestListJobsPages(t *testing.T) {
 	}
 }
 
+func TestSchedulePreview(t *testing.T) {
+	h := newTestServer(t)
+	rec := do(t, h, "GET", "/schedule-preview?schedule=*/15+*+*+*+*&timezone=Asia/Dhaka", "")
+	var b struct{ Next []time.Time }
+	if json.Unmarshal(rec.Body.Bytes(), &b); rec.Code != http.StatusOK || len(b.Next) != 5 || b.Next[1].Sub(b.Next[0]) != 15*time.Minute {
+		t.Fatalf("preview: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(t, h, "GET", "/schedule-preview?schedule=nope", ""); rec.Code != http.StatusBadRequest || errorCode(t, rec) != "invalid_schedule" {
+		t.Fatalf("bad schedule: %d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestViewerCannotPatch(t *testing.T) {
 	h, _ := usersServer(t)
 	owner := &browser{t: t, h: h}

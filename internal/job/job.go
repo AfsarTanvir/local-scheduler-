@@ -338,6 +338,32 @@ func (s Spec) nextAfter(t time.Time) *time.Time {
 	return &next
 }
 
+// PreviewRuns returns the next n run times (UTC) of a cron schedule in a
+// timezone, after now, checked the same way as a job's schedule. It is for
+// showing people when a schedule will run before they save it.
+func PreviewRuns(schedule, timezone string, now time.Time, n int) ([]time.Time, error) {
+	sched, err := cron.ParseStandard(schedule)
+	if err != nil {
+		return nil, fmt.Errorf("invalid schedule: %w", err)
+	}
+	loc, err := time.LoadLocation(timezone) // "" means UTC
+	if err != nil {
+		return nil, fmt.Errorf("invalid timezone: %w", err)
+	}
+	var runs []time.Time
+	t := now.In(loc)
+	for range n {
+		if t = sched.Next(t); t.IsZero() {
+			break
+		}
+		runs = append(runs, t.UTC())
+	}
+	if len(runs) == 0 {
+		return nil, errors.New("schedule never runs")
+	}
+	return runs, nil
+}
+
 // newID returns a random 16-character hex ID.
 func newID() string {
 	b := make([]byte, 8)

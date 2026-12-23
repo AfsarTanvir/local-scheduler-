@@ -74,6 +74,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /jobs/{id}/runs", s.requireKey(s.listRuns))
 	mux.HandleFunc("DELETE /jobs/{id}", s.requireKey(s.deleteJob))
 	mux.HandleFunc("PATCH /jobs/{id}", s.requireKey(s.patchJob))
+	mux.HandleFunc("GET /schedule-preview", s.requireKey(s.schedulePreview))
 	mux.HandleFunc("POST /jobs/{id}/run", s.requireKey(s.runJob))
 	mux.HandleFunc("POST /jobs/{id}/pause", s.requireKey(s.pauseJob))
 	mux.HandleFunc("POST /jobs/{id}/resume", s.requireKey(s.resumeJob))
@@ -303,6 +304,18 @@ func pageJobs(w http.ResponseWriter, r *http.Request, jobs []job.Job) (page []jo
 		return jobs[:n], jobs[n-1].ID, true
 	}
 	return jobs, "", true
+}
+
+// schedulePreview answers ?schedule=&timezone= with the next 5 run times,
+// so the dashboard can show them before a job is saved. It saves nothing.
+func (s *Server) schedulePreview(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	runs, err := job.PreviewRuns(q.Get("schedule"), q.Get("timezone"), time.Now(), 5)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_schedule", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"next": runs})
 }
 
 func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
