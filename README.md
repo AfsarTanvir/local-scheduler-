@@ -182,6 +182,7 @@ print(job["id"], job["nextRunAt"])
 | `POST` | `/users/{id}/role` | Make a user `owner` or `viewer` (owner). The last active owner cannot step down or be disabled |
 | `GET` | `/stats?groupBy=app\|job\|hour&from=&to=&app=&job=&sort=&limit=` | Usage: runs, failures, retries, total, average and max time. Kept after runs are deleted. `sort=totalMs\|failures\|runs\|retries\|maxMs\|avgMs` puts the biggest first: `groupBy=job&sort=failures&limit=10` is the 10 jobs that failed most |
 | `GET` | `/status?app=&next=` | Now: runs in progress, runs waiting to retry, job and paused counts, the next jobs due |
+| `POST` | `/assistant` | Ask the AI assistant (read-only) about usage and state: `{"messages":[{"role":"user","text":"Which job failed most this week?"}]}`. Off unless `AI_PROVIDER` is set; see below |
 | `GET` | `/runs?status=failed&from=&to=&app=&limit=&before=` | Runs across jobs, newest first. Next page: `before=<last id>` |
 | `GET` | `/audit?from=&to=&app=&limit=&before=` | Changes made through the API (every non-GET request, refused ones too), newest first |
 | `POST` | `/applications` | Create an application (admin) |
@@ -386,6 +387,28 @@ The scheduler does what anyone who can reach its API tells it to. Keep that in m
   Anyone with API access, or with a copy of the database file, can read tokens you put there.
 - **Shell jobs** (`ALLOW_SHELL_JOBS=true`) let anyone with API access run any command as the scheduler's user.
 
+## AI assistant
+
+The dashboard can answer questions such as "which application used the most time this week?",
+"which 5 jobs failed most?" or "what is running now?". It is off unless you turn it on:
+
+```sh
+AI_PROVIDER=gemini AI_API_KEY=<key from Google AI Studio> AI_MODEL=<model id> ./local-scheduler
+```
+
+- **What leaves the server.** The model only sees the question and what its tools return: names
+  of applications and jobs, schedules, times and counts. It never sees target URLs, headers,
+  request bodies, run output, error text or emails. Google may use what is sent on its **free tier**
+  to improve its products; use a paid key if even job names are confidential.
+- **Read-only.** The tools only read, and see only what the person asking may see (an
+  application key: its own application). Viewers may ask too. Every question is in the audit log.
+- **Quotas.** One question takes two or more requests. Free tiers are small (Gemini: as few as
+  5 requests a minute and 20 a day for some models). `AI_REQUESTS_PER_MINUTE` (default 5) keeps the
+  server under the per-minute limit. One question per 5 requests a minute is answered at a
+  time (one at the default); a question asked meanwhile is refused at once, before it uses any
+  quota. Each person may ask 3 a minute. When the daily quota is used up the assistant says so.
+- Model ids change often, so `AI_MODEL` has no default.
+
 ## Configuration
 
 | Environment variable | Default | Description |
@@ -405,6 +428,8 @@ The scheduler does what anyone who can reach its API tells it to. Keep that in m
 | `AI_PROVIDER` | (none) | `gemini` turns the dashboard's assistant on. Off when empty |
 | `AI_API_KEY` | (none) | The provider's key (for Gemini, from Google AI Studio). Never logged |
 | `AI_MODEL` | (none) | The model id, e.g. one from Google AI Studio's model list. Required with `AI_PROVIDER`, as model names change often |
+| `AI_REQUESTS_PER_MINUTE` | `5` | Requests to the provider a minute, from all users together (one question takes 2 or more). Over it, a question waits its turn. Gemini's free tier allows 5 for some models; `0` means no limit, and 1 is refused (a question could not finish) |
+| `AI_BASE_URL` | (provider's own) | Another address for the provider's API, e.g. a proxy, or a fake one in tests. Must be https, except to this machine, as the key goes with every request |
 | `ALLOW_SHELL_JOBS` | `false` | Set to `true` to allow shell jobs. They run commands on this machine, so only enable this when the API is not reachable by others |
 
 ## Project structure

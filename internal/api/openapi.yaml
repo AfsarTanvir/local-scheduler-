@@ -285,8 +285,10 @@ paths:
                 properties:
                   jobs: { type: integer }
                   paused: { type: integer }
-                  running: { type: array, items: { $ref: "#/components/schemas/NowRun" } }
-                  retrying: { type: array, items: { $ref: "#/components/schemas/NowRun" } }
+                  runningCount: { type: integer }
+                  retryingCount: { type: integer }
+                  running: { type: array, description: The oldest 50, items: { $ref: "#/components/schemas/NowRun" } }
+                  retrying: { type: array, description: The oldest 50, items: { $ref: "#/components/schemas/NowRun" } }
                   next:
                     type: array
                     items:
@@ -298,6 +300,51 @@ paths:
                         nextRunAt: { type: string, format: date-time }
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+
+  /assistant:
+    post:
+      operationId: assistant
+      summary: Ask the AI assistant about usage and state
+      description: >
+        Read-only: the assistant answers with tools that see only what the caller may see, and send
+        only names, times and numbers to the AI provider (never URLs, headers, bodies, run output,
+        error text or emails). Viewers may ask. Off (503 assistant_off) unless AI_PROVIDER is set.
+        At most 3 questions a minute per caller, and AI_REQUESTS_PER_MINUTE provider requests in all.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [messages]
+              properties:
+                timezone: { type: string, description: "The asker's IANA time zone, e.g. Asia/Dhaka: \"today\" means their today. Default UTC" }
+                messages:
+                  type: array
+                  maxItems: 20
+                  description: The conversation so far, oldest first, ending with the question. Leading answers are ignored.
+                  items:
+                    type: object
+                    required: [role, text]
+                    properties:
+                      role: { type: string, enum: [user, assistant] }
+                      text: { type: string, description: "Questions: up to 2000 characters; answers: up to 8000" }
+      responses:
+        "200":
+          description: The answer
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  answer: { type: string }
+                  tools: { type: array, items: { type: string }, description: Tools the assistant used }
+        "400": { $ref: "#/components/responses/Error" }
+        "422": { description: The provider refused to answer, $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "502": { description: "The provider failed, refused the key (assistant_key) or the assistant needed too many steps", $ref: "#/components/responses/Error" }
+        "503": { description: "Off (assistant_off) or the provider is busy or out of quota (assistant_busy)", $ref: "#/components/responses/Error" }
+        "504": { $ref: "#/components/responses/Error" }
 
   /runs:
     get:
