@@ -15,6 +15,7 @@ import (
 	"github.com/AfsarTanvir/local-scheduler-/internal/runner"
 	"github.com/AfsarTanvir/local-scheduler-/internal/scheduler"
 	"github.com/AfsarTanvir/local-scheduler-/internal/store"
+	"github.com/AfsarTanvir/local-scheduler-/internal/ui"
 )
 
 // openAPISpec describes the whole API. It is compiled into the binary.
@@ -36,7 +37,12 @@ type Server struct {
 	// that sends a key must still send a valid one.
 	LocalDev bool
 
-	limiter *limiter
+	limiter      *limiter
+	loginLimiter *limiter
+
+	// SecureCookies marks the session cookie Secure even without TLS here,
+	// for servers behind a proxy that does TLS.
+	SecureCookies bool
 }
 
 // SetRateLimit allows each key (or address, without a key) perMinute
@@ -48,7 +54,7 @@ func (s *Server) SetRateLimit(perMinute int) {
 // New returns the API. An empty apiKey leaves the API open, which is fine
 // when only this machine can reach it.
 func New(st store.Store, sched *scheduler.Scheduler, allowShell bool, apiKey string) *Server {
-	return &Server{store: st, sched: sched, allowShell: allowShell, apiKey: apiKey}
+	return &Server{store: st, sched: sched, allowShell: allowShell, apiKey: apiKey, loginLimiter: newLimiter(loginsPerMinute)}
 }
 
 // Handler returns all routes. Method and {id} patterns need Go 1.22+.
@@ -57,6 +63,9 @@ func (s *Server) Handler() http.Handler {
 	// Public: health checks (Docker, load balancers) and the API description.
 	mux.HandleFunc("GET /health", s.health)
 	mux.HandleFunc("GET /openapi.yaml", s.openAPI)
+	// The dashboard. It logs in with POST /login and then uses this API.
+	mux.Handle("GET /ui/", ui.Handler())
+	mux.Handle("GET /{$}", http.RedirectHandler("/ui/", http.StatusFound))
 
 	mux.HandleFunc("POST /jobs", s.requireKey(s.createJob))
 	mux.HandleFunc("GET /jobs", s.requireKey(s.listJobs))
@@ -78,20 +87,30 @@ func (s *Server) Handler() http.Handler {
 
 	// Applications and their keys: admin only.
 	admin := func(h http.HandlerFunc) http.HandlerFunc { return s.requireKey(adminOnly(h)) }
+	owner := func(h http.HandlerFunc) http.HandlerFunc { return s.requireKey(ownerOnly(h)) }
 	mux.HandleFunc("POST /applications", admin(s.createApp))
 	mux.HandleFunc("GET /applications", admin(s.listApps))
 	mux.HandleFunc("DELETE /applications/{app}", admin(s.deleteApp))
 	mux.HandleFunc("POST /applications/{app}/keys", admin(s.createKey))
 	mux.HandleFunc("GET /applications/{app}/keys", admin(s.listKeys))
 	mux.HandleFunc("DELETE /applications/{app}/keys/{id}", admin(s.revokeKey))
-	mux.HandleFunc("GET /applications/{app}/signing-secret", admin(s.getSecret))
-	mux.HandleFunc("POST /applications/{app}/signing-secret", admin(s.rotateSecret))
-	mux.HandleFunc("GET /me/signing-secret", s.requireKey(s.mySecret))
+	// Secrets sign calls: viewers may not see them.
+	mux.HandleFunc("GET /applications/{app}/signing-secret", owner(s.getSecret))
+	mux.HandleFunc("POST /applications/{app}/signing-secret", owner(s.rotateSecret))
+	mux.HandleFunc("GET /me/signing-secret", s.requireKey(notViewer(s.mySecret)))
 
 	// Usage, runs across jobs and the audit log, for dashboards.
 	mux.HandleFunc("GET /stats", s.requireKey(s.stats))
 	mux.HandleFunc("GET /runs", s.requireKey(s.findRuns))
 	mux.HandleFunc("GET /audit", s.requireKey(s.auditLog))
+
+	// Dashboard users. Login is public (rate limited per address).
+	mux.HandleFunc("POST /login", s.login)
+	mux.HandleFunc("POST /logout", s.requireKey(s.logout))
+	mux.HandleFunc("GET /users", admin(s.listUsers))
+	mux.HandleFunc("POST /users", owner(s.createUser))
+	mux.HandleFunc("POST /users/{id}/disable", owner(s.disableUser))
+	mux.HandleFunc("POST /users/{id}/password", s.requireKey(s.setPassword))
 
 	// Whoever is calling: lets an app check its key and see its application.
 	mux.HandleFunc("GET /me", s.requireKey(s.me))
@@ -100,7 +119,15 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	c := callerOf(r)
-	writeJSON(w, http.StatusOK, map[string]any{"admin": c.admin, "app": c.app})
+	me := map[string]any{"admin": c.admin, "app": c.app}
+	if c.user != "" {
+		role := "owner"
+		if c.viewer {
+			role = "viewer"
+		}
+		me["user"] = map[string]any{"id": c.userID, "email": c.user, "role": role}
+	}
+	writeJSON(w, http.StatusOK, me)
 }
 
 // ownJob returns the job with the {id} in the path if the caller may see
