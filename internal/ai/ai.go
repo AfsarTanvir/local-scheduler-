@@ -1,0 +1,120 @@
+// Package ai talks to a language model provider for the dashboard's
+// assistant. The scheduler works without it: it is on only when a provider
+// and key are set. Providers are called over plain HTTP, no SDKs.
+//
+// Only names and numbers are meant to reach a provider. What the tools send
+// back is decided by the caller (the assistant), never by the model.
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Role of a message in a conversation.
+type Role string
+
+const (
+	RoleUser  Role = "user"  // the person asking
+	RoleModel Role = "model" // the model's reply, text and/or tool calls
+	RoleTool  Role = "tool"  // results of the model's tool calls
+)
+
+// Message is one turn. A model turn has Text and/or Calls; a tool turn has
+// Results. Raw is the provider's own copy of a model turn, sent back as is on
+// the next request (Gemini requires its thought signatures to be returned).
+type Message struct {
+	Role    Role
+	Text    string
+	Calls   []Call
+	Results []Result
+	Raw     json.RawMessage
+}
+
+// Call is the model asking to run a tool.
+type Call struct {
+	ID   string // provider's call id; may be empty
+	Name string
+	Args map[string]any
+}
+
+// Result is the answer to a Call. Exactly one of Value or Error is set.
+type Result struct {
+	CallID string
+	Name   string
+	Value  any
+	Error  string
+}
+
+// Tool is something the model may ask to run. Parameters is a JSON Schema
+// object ({"type":"object","properties":{...}}).
+type Tool struct {
+	Name        string
+	Description string
+	Parameters  map[string]any
+}
+
+// Request is one call to the model.
+type Request struct {
+	System   string
+	Messages []Message
+	Tools    []Tool
+}
+
+// Provider is a model API.
+type Provider interface {
+	// Name is the provider's name, for logs and the dashboard.
+	Name() string
+	// Send asks the model for its next turn.
+	Send(ctx context.Context, req Request) (Message, error)
+}
+
+// Errors a provider may return, wrapped with details.
+var (
+	ErrRateLimited = errors.New("the AI provider's rate limit was reached; try again later")
+	ErrAuth        = errors.New("the AI provider refused the key")
+	ErrRefused     = errors.New("the AI provider refused to answer")
+	ErrBusy        = errors.New("the AI provider is busy; try again in a minute")
+)
+
+// Config picks a provider. Provider "" means off.
+type Config struct {
+	Provider string // "gemini"
+	APIKey   string
+	Model    string
+	BaseURL  string        // for tests; empty means the provider's own
+	Timeout  time.Duration // per request; 0 means 60 s
+}
+
+// New returns the configured provider, nil when none is set.
+func New(c Config) (Provider, error) {
+	switch strings.ToLower(c.Provider) {
+	case "", "off", "none":
+		return nil, nil
+	case "gemini":
+		if c.APIKey == "" {
+			return nil, errors.New("AI_PROVIDER=gemini needs AI_API_KEY")
+		}
+		if c.Model == "" {
+			return nil, errors.New("AI_PROVIDER=gemini needs AI_MODEL, a model id from Google AI Studio's model list")
+		}
+		// Google's model list names models "models/<id>"; the URL wants the id.
+		c.Model = strings.TrimPrefix(c.Model, "models/")
+		if c.Timeout == 0 {
+			c.Timeout = 60 * time.Second
+		}
+		base := c.BaseURL
+		if base == "" {
+			base = "https://generativelanguage.googleapis.com/v1beta"
+		}
+		return &Gemini{key: c.APIKey, model: c.Model, base: strings.TrimRight(base, "/"),
+			client: &http.Client{Timeout: c.Timeout}, retryWait: 2 * time.Second}, nil
+	default:
+		return nil, fmt.Errorf("unknown AI_PROVIDER %q (supported: gemini)", c.Provider)
+	}
+}
