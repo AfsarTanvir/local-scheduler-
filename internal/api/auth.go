@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -58,12 +59,26 @@ func newKey() (key, prefix string) {
 	return prefix + "_" + h[16:], prefix
 }
 
+// isLoopback reports whether ip is this machine (127.0.0.0/8 or ::1).
+func isLoopback(ip string) bool {
+	p := net.ParseIP(ip)
+	return p != nil && p.IsLoopback()
+}
+
+// localDevRoutes are the routes LOCAL_DEV opens to requests without a key,
+// from this machine only.
+var localDevRoutes = map[string]bool{
+	"POST /schedules":          true,
+	"DELETE /schedules/{name}": true,
+}
+
 // requireKey finds out who is calling and lets the request through if it may.
 //
 // With "Authorization: Bearer <key>" the key must be the admin key or a
 // valid application key; a wrong key is always refused. Without the header
 // the request counts as the admin only when the API is open: no API_KEY,
-// or LOCAL_DEV=true (for apps that call a local scheduler without a key).
+// or LOCAL_DEV=true for the localDevRoutes (apps that call a local
+// scheduler without a key).
 func (s *Server) requireKey(next http.HandlerFunc) http.HandlerFunc {
 	var adminHash [32]byte
 	if s.apiKey != "" {
@@ -72,6 +87,14 @@ func (s *Server) requireKey(next http.HandlerFunc) http.HandlerFunc {
 	open := s.apiKey == "" || s.LocalDev
 	return func(w http.ResponseWriter, r *http.Request) {
 		c, err := s.authenticate(r, adminHash, open)
+		// With an API_KEY set, LOCAL_DEV lets requests without a key or login
+		// in only for named schedules, the one thing keyless apps need. Jobs,
+		// keys, users and the dashboard still need a key or a login.
+		// Only from this machine: on a network address, every request
+		// needs a key or a login.
+		if err == nil && c.keyless && s.apiKey != "" && (!localDevRoutes[r.Pattern] || !isLoopback(clientIP(r))) {
+			err = errBadKey
+		}
 		// Limit per key; per address for keyless and refused requests, so
 		// guessing keys is slow too.
 		who := "ip:" + clientIP(r)
