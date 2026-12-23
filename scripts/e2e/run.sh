@@ -324,7 +324,8 @@ echo "--- LOCAL_DEV"
 stop_server -TERM
 export LOCAL_DEV=true
 start_server
-check "LOCAL_DEV: no key → 200 (acts as admin)" eq "$(status "$API/jobs")" 200
+check "LOCAL_DEV: no key, /jobs → 401 (only schedules are open)" eq "$(status "$API/jobs")" 401
+check "LOCAL_DEV: no key, /me → 401 (dashboard needs a login)" eq "$(status "$API/me")" 401
 check "LOCAL_DEV: wrong key still → 401" eq "$(status -H "Authorization: Bearer nope" "$API/jobs")" 401
 check "LOCAL_DEV: keyless schedule goes to default" eq "$(curl -s -X POST "$API/schedules" -d '{"name":"dev-1","fireAt":"2099-01-01T00:00:00Z","url":"http://a.b"}' | json 'd["app"]')" default
 unset API_KEY LOCAL_DEV
