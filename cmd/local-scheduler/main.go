@@ -75,13 +75,22 @@ func main() {
 	apiServer.LocalDev = localDev
 	// The assistant is off unless a provider is set. A wrong setting stops
 	// the start, rather than failing later in the dashboard.
-	assistant, err := ai.New(ai.Config{Provider: os.Getenv("AI_PROVIDER"), APIKey: os.Getenv("AI_API_KEY"), Model: os.Getenv("AI_MODEL")})
+	assistant, err := ai.New(ai.Config{Provider: os.Getenv("AI_PROVIDER"), APIKey: os.Getenv("AI_API_KEY"), Model: os.Getenv("AI_MODEL"), BaseURL: os.Getenv("AI_BASE_URL")})
 	if err != nil {
 		slog.Error("AI assistant settings", "err", err)
 		os.Exit(1)
 	}
 	if assistant != nil {
-		apiServer.AI = assistant
+		// Requests to the provider a minute, from all users together.
+		// Gemini's free tier allows 5 for some models.
+		perMinute := getenvIntOrZero("AI_REQUESTS_PER_MINUTE", 5)
+		if perMinute == 1 {
+			// A question takes 2 or 3 requests: at 1 a minute it can't
+			// finish in the 2 minutes it has.
+			slog.Error("AI_REQUESTS_PER_MINUTE must be 0 (no limit) or 2 or more")
+			os.Exit(1)
+		}
+		apiServer.AI = ai.Limited(assistant, perMinute)
 		slog.Info("AI assistant on: names and numbers from this scheduler are sent to the provider", "provider", assistant.Name(), "model", os.Getenv("AI_MODEL"))
 	}
 	apiServer.SetRateLimit(rateLimit)
