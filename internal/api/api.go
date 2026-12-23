@@ -42,6 +42,7 @@ type Server struct {
 	limiter      *limiter
 	loginLimiter *limiter
 	aiLimiter    *limiter // questions to the assistant, per caller
+	tokens       proposalTokens
 
 	// SecureCookies marks the session cookie Secure even without TLS here,
 	// for servers behind a proxy that does TLS.

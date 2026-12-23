@@ -167,15 +167,26 @@ func (s *statusRecorder) WriteHeader(code int) {
 
 // audit records a change. Refused requests (4xx) are recorded too: a key
 // trying other applications' jobs is worth seeing.
-func (s *Server) audit(r *http.Request, c caller, note *auditNote, status int) {
-	actor := "admin"
+// actorOf names the caller in the audit log.
+func actorOf(c caller) string {
 	switch {
 	case c.user != "":
-		actor = "user:" + c.user
+		return "user:" + c.user
 	case c.keyID != 0:
-		actor = "key:" + c.prefix
+		return "key:" + c.prefix
 	case c.keyless:
-		actor = "local-dev"
+		return "local-dev"
+	}
+	return "admin"
+}
+
+func (s *Server) audit(r *http.Request, c caller, note *auditNote, status int) {
+	actor := actorOf(c)
+	// A change the assistant proposed and the asker confirmed: the request
+	// carries the token handed out with that proposal. It grants nothing;
+	// it only labels the entry. A failed try leaves the token for the next.
+	if status < 400 && s.tokens.use(r.Header.Get("X-Assistant-Proposal"), actor, r.Method, r.URL.RequestURI(), time.Now()) {
+		actor = "ai:" + actor
 	}
 	action := r.Method + " " + r.URL.Path
 	if _, pattern, ok := strings.Cut(r.Pattern, " "); ok {
