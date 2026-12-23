@@ -112,3 +112,60 @@ func TestOneTimeJobRunsOnce(t *testing.T) {
 		t.Fatalf("one-time job should have no next run, got %v", next)
 	}
 }
+
+func TestValidateCode(t *testing.T) {
+	for _, ok := range []string{"a", "invoice:42", "Feed-schedule-notification-tick-dev-main", "c3-42_99-r99", "v1.2", strings.Repeat("x", MaxCodeLength)} {
+		if err := ValidateCode(ok); err != nil {
+			t.Errorf("ValidateCode(%q) = %v, want nil", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "has space", "a/b", "a?b", "a#b", "ünïcode", strings.Repeat("x", MaxCodeLength+1)} {
+		if err := ValidateCode(bad); err == nil {
+			t.Errorf("ValidateCode(%q) = nil, want an error", bad)
+		}
+	}
+}
+
+func TestRetriesSpec(t *testing.T) {
+	now := time.Now()
+	base := Spec{Name: "x", RunAt: &now, Type: TypeHTTP, HTTP: &HTTPTarget{URL: "http://a.b"}}
+	for _, n := range []int{-1, 11} {
+		s := base
+		s.Retries = &n
+		if s.Validate() == nil {
+			t.Errorf("retries %d accepted", n)
+		}
+	}
+	j, _ := New(base, now)
+	if j.Retries == nil || *j.Retries != DefaultRetries || j.MaxAttempts() != 4 {
+		t.Fatalf("default retries: %v", j.Retries)
+	}
+	if (Spec{}).MaxAttempts() != 1+DefaultRetries {
+		t.Fatal("a job saved before retries existed should get the default")
+	}
+	want := []time.Duration{10 * time.Second, time.Minute, 5 * time.Minute, 5 * time.Minute}
+	for i, d := range want {
+		if got := RetryDelay(i + 1); got != d {
+			t.Errorf("RetryDelay(%d) = %s, want %s", i+1, got, d)
+		}
+	}
+}
+
+func TestHistoryAndOutputDefaults(t *testing.T) {
+	now := time.Now()
+	base := Spec{Name: "x", RunAt: &now, Type: TypeHTTP, HTTP: &HTTPTarget{URL: "http://a.b"}}
+	j, _ := New(base, now)
+	if j.History != HistoryAll || !j.KeepsOutput() || j.StoreOutput == nil {
+		t.Fatalf("defaults: %q %v", j.History, j.StoreOutput)
+	}
+	bad := base
+	bad.History = "sometimes"
+	if bad.Validate() == nil {
+		t.Fatal("bad history accepted")
+	}
+	no := false
+	base.StoreOutput = &no
+	if base.KeepsOutput() {
+		t.Fatal("storeOutput false ignored")
+	}
+}
