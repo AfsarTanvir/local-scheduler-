@@ -26,7 +26,7 @@ func Run(ctx context.Context, j job.Job) job.Run {
 	var err error
 	switch j.Type {
 	case job.TypeHTTP:
-		output, err = runHTTP(ctx, j.HTTP)
+		output, err = runHTTP(ctx, j, &run.HTTPStatus)
 	case job.TypeShell:
 		output, err = runShell(ctx, j.Shell)
 	default:
@@ -34,6 +34,7 @@ func Run(ctx context.Context, j job.Job) job.Run {
 	}
 
 	run.FinishedAt = time.Now().UTC().Truncate(time.Millisecond)
+	run.DurationMs = run.FinishedAt.Sub(run.StartedAt).Milliseconds()
 	run.Output = truncate(output, maxOutput)
 	run.Status = job.StatusSuccess
 	if err != nil {
