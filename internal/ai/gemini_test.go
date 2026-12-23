@@ -35,7 +35,6 @@ func fakeGemini(t *testing.T, replies ...string) (Provider, *[]map[string]any, *
 	if err != nil {
 		t.Fatal(err)
 	}
-	p.(*Gemini).retryWait = time.Millisecond
 	return p, &bodies, &reqs
 }
 
@@ -156,9 +155,17 @@ func TestNewConfig(t *testing.T) {
 		{Provider: "gemini", Model: "m"},
 		{Provider: "gemini", APIKey: "k"},
 		{Provider: "nope", APIKey: "k", Model: "m"},
+		{Provider: "gemini", APIKey: "k", Model: "m", BaseURL: "http://proxy.example:8080"},
+		{Provider: "gemini", APIKey: "k", Model: "m", BaseURL: "ftp://x"},
+		{Provider: "gemini", APIKey: "k", Model: "m", BaseURL: "not a url"},
 	} {
 		if _, err := New(c); err == nil {
 			t.Errorf("%+v accepted", c)
+		}
+	}
+	for _, ok := range []string{"https://proxy.example", "http://127.0.0.1:9", "http://localhost:9", "http://[::1]:9"} {
+		if _, err := New(Config{Provider: "gemini", APIKey: "k", Model: "m", BaseURL: ok}); err != nil {
+			t.Errorf("%s refused: %v", ok, err)
 		}
 	}
 	if p, err := New(Config{Provider: "Gemini", APIKey: "k", Model: "models/m"}); err != nil || p.Name() != "gemini" || p.(*Gemini).model != "m" {
@@ -166,19 +173,12 @@ func TestNewConfig(t *testing.T) {
 	}
 }
 
-func TestGeminiRetriesOnceWhenBusy(t *testing.T) {
-	p, bodies, _ := fakeGemini(t, `503 {"error":{"message":"high demand"}}`, `{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}`)
-	if m, err := p.Send(context.Background(), Request{Messages: []Message{{Role: RoleUser, Text: "q"}}}); err != nil || m.Text != "ok" {
-		t.Fatalf("after retry: %+v %v", m, err)
+func TestGeminiBusy(t *testing.T) {
+	p, bodies, _ := fakeGemini(t, `503 {"error":{"message":"high demand"}}`)
+	if _, err := p.Send(context.Background(), Request{Messages: []Message{{Role: RoleUser, Text: "q"}}}); !errors.Is(err, ErrBusy) || !strings.Contains(err.Error(), "high demand") {
+		t.Fatalf("busy: %v", err)
 	}
-	if len(*bodies) != 2 {
-		t.Fatalf("%d requests", len(*bodies))
-	}
-	p, bodies, _ = fakeGemini(t, `503 {"error":{"message":"high demand"}}`, `503 {"error":{"message":"high demand"}}`)
-	if _, err := p.Send(context.Background(), Request{Messages: []Message{{Role: RoleUser, Text: "q"}}}); !errors.Is(err, ErrBusy) {
-		t.Fatalf("busy twice: %v", err)
-	}
-	if len(*bodies) != 2 {
-		t.Fatalf("retried more than once: %d", len(*bodies))
+	if len(*bodies) != 1 {
+		t.Fatalf("the client itself must not retry (the limiter does): %d", len(*bodies))
 	}
 }
