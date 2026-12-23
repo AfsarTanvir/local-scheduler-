@@ -213,6 +213,99 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
 
+  /stats:
+    get:
+      operationId: stats
+      summary: Usage, summed per application, job or hour
+      description: An application key sees its own application only. Kept after runs and jobs are deleted.
+      parameters:
+        - { name: groupBy, in: query, schema: { type: string, enum: [app, job, hour], default: app } }
+        - { name: app, in: query, schema: { type: string } }
+        - { name: job, in: query, schema: { type: string } }
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+      responses:
+        "200":
+          description: Rows
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    app: { type: string }
+                    hour: { type: string, format: date-time }
+                    jobId: { type: string }
+                    runs: { type: integer }
+                    failures: { type: integer }
+                    retries: { type: integer }
+                    totalMs: { type: integer }
+                    maxMs: { type: integer }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /runs:
+    get:
+      operationId: findRuns
+      summary: Runs across jobs, newest first
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [running, retrying, success, failed] } }
+        - { name: app, in: query, schema: { type: string } }
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Before"
+      responses:
+        "200":
+          description: Runs with their job
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  allOf:
+                    - $ref: "#/components/schemas/Run"
+                    - type: object
+                      properties:
+                        jobId: { type: string }
+                        jobName: { type: string }
+                        code: { type: string }
+                        app: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /audit:
+    get:
+      operationId: audit
+      summary: Changes made through the API, newest first
+      description: Every request that is not GET is logged, refused ones (4xx) too. Requests with no valid key (401) are not.
+      parameters:
+        - { name: app, in: query, schema: { type: string } }
+        - $ref: "#/components/parameters/From"
+        - $ref: "#/components/parameters/To"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Before"
+      responses:
+        "200":
+          description: Entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: integer }
+                    at: { type: string, format: date-time }
+                    app: { type: string }
+                    actor: { type: string, example: "key:lsk_3f9a0c1d2e4b5a6c" }
+                    action: { type: string, example: "DELETE /jobs/{id}" }
+                    target: { type: string, example: /jobs/9f2c4e1a7b3d5f60 }
+                    status: { type: integer }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
   /me:
     get:
       operationId: me
@@ -465,6 +558,25 @@ components:
       description: The admin key (the server's API_KEY) or an application key.
 
   parameters:
+    From:
+      name: from
+      in: query
+      description: RFC 3339, inclusive
+      schema: { type: string, format: date-time }
+    To:
+      name: to
+      in: query
+      description: RFC 3339, exclusive
+      schema: { type: string, format: date-time }
+    Limit:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+    Before:
+      name: before
+      in: query
+      description: Only entries with a smaller id; pass the last id of the previous page
+      schema: { type: integer }
     AppName:
       name: app
       in: path
