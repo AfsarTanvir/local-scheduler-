@@ -9,9 +9,16 @@ info:
     All times are RFC 3339, returned in UTC. Errors always look like
     `{"error": {"code": "...", "message": "..."}}`.
 
-    When the server is started with `API_KEY`, every `/jobs` route needs the
-    header `Authorization: Bearer <API_KEY>`; without it the answer is
-    `401 unauthorized`. `/health` and `/openapi.yaml` are always public.
+    Keys: `API_KEY` (environment) is the admin key. The admin creates
+    applications and gives each its own keys (`lsk_...`); an application key
+    sees and changes only its own application's jobs, and a job of another
+    application answers 404. Jobs made by the admin go to the built-in
+    `default` application. Send `Authorization: Bearer <key>`.
+
+    Without `API_KEY`, or with `LOCAL_DEV=true`, a request without the header
+    counts as the admin (for apps that call a local scheduler without a key).
+    A wrong key is always `401 unauthorized`. `/health` and `/openapi.yaml`
+    are always public.
 servers:
   - url: http://localhost:8080
 
@@ -40,11 +47,20 @@ paths:
     post:
       operationId: createJob
       summary: Create a job
+      description: |
+        Give the job a `code` (your own name for it, e.g. `invoice:42`) to find,
+        replace or delete it later through /codes/{code} without keeping its id.
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/JobSpec" }
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/JobSpec"
+                - type: object
+                  properties:
+                    code: { $ref: "#/components/schemas/Code" }
+                    app: { type: string, description: "Admin only: create the job in this application instead of default" }
             examples:
               repeating-http:
                 summary: Call a URL every day at 02:00 Dhaka time
@@ -84,7 +100,12 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
     get:
       operationId: listJobs
-      summary: List all jobs, oldest first
+      summary: List jobs, oldest first
+      description: An application key gets its own application's jobs; the admin gets all, or one application's with `?app=`.
+      parameters:
+        - name: app
+          in: query
+          schema: { type: string }
       responses:
         "200":
           description: All jobs
@@ -93,6 +114,260 @@ paths:
               schema:
                 type: array
                 items: { $ref: "#/components/schemas/Job" }
+
+  /codes/{code}:
+    parameters:
+      - $ref: "#/components/parameters/Code"
+    get:
+      operationId: getJobByCode
+      summary: Get the job with this code
+      responses:
+        "200":
+          description: The job
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    put:
+      operationId: putJobByCode
+      summary: Create or replace the job with this code
+      description: |
+        Sending the same body twice changes nothing the second time, so a caller can
+        always "make sure the job looks like this". A replaced job keeps its id,
+        creation time, run history and last run; a run in progress is not interrupted.
+        It is enabled again, and its next run follows the new spec.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/JobSpec" }
+      responses:
+        "200":
+          description: Replaced
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteJobByCode
+      summary: Delete the job with this code
+      responses:
+        "204": { description: Deleted }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /schedules:
+    post:
+      operationId: putSchedule
+      summary: Create or replace a one-time HTTP callback, by name
+      description: |
+        In the style of AWS EventBridge Scheduler's one-time schedules: at `fireAt`,
+        send `body` as JSON to `url`. Posting a name that exists replaces that
+        schedule (reschedule without deleting first). Each schedule is an http job
+        whose `code` is the name, so it also shows up in /jobs and /codes/{name}.
+        A JSON object or array body is sent with `Content-Type: application/json`
+        unless `headers` sets one; a JSON string is sent as its text.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Schedule" }
+            example:
+              name: reminder-42
+              fireAt: "2026-10-04T09:00:00Z"
+              url: http://localhost:3000/hooks/scheduled
+              method: POST
+              body: { kind: reminder, id: 42 }
+      responses:
+        "200":
+          description: Replaced
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "400": { $ref: "#/components/responses/Error" }
+
+  /schedules/{name}:
+    parameters:
+      - name: name
+        in: path
+        required: true
+        schema: { $ref: "#/components/schemas/Code" }
+    delete:
+      operationId: deleteSchedule
+      summary: Delete a schedule by name
+      description: 404 when there is none, which callers can treat as "already gone".
+      responses:
+        "204": { description: Deleted }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /me:
+    get:
+      operationId: me
+      summary: Who the key belongs to
+      responses:
+        "200":
+          description: The caller
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  admin: { type: boolean }
+                  app: { type: string, description: Application new jobs go to }
+
+  /applications:
+    get:
+      operationId: listApps
+      summary: List applications (admin)
+      responses:
+        "200":
+          description: Applications by name
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/App" } }
+        "403": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createApp
+      summary: Create an application (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, pattern: "^[a-z0-9][a-z0-9_-]{0,62}$" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/App" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+
+  /applications/{app}:
+    parameters:
+      - $ref: "#/components/parameters/AppName"
+    delete:
+      operationId: deleteApp
+      summary: Delete an application with all its jobs, runs and keys (admin)
+      description: The `default` application cannot be deleted.
+      responses:
+        "204": { description: Deleted }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /applications/{app}/keys:
+    parameters:
+      - $ref: "#/components/parameters/AppName"
+    get:
+      operationId: listKeys
+      summary: List an application's keys, revoked ones included (admin)
+      description: Only the prefix of each key is shown; the key itself is never stored.
+      responses:
+        "200":
+          description: Keys
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/Key" } }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createKey
+      summary: Create a key (admin). The response is the only time the key is shown
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label: { type: string, maxLength: 100, example: production server }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Key"
+                  - type: object
+                    properties:
+                      key: { type: string, example: lsk_3f9a0c1d2e4b5a6c_... }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /applications/{app}/keys/{keyId}:
+    parameters:
+      - $ref: "#/components/parameters/AppName"
+      - name: keyId
+        in: path
+        required: true
+        schema: { type: integer }
+    delete:
+      operationId: revokeKey
+      summary: Revoke a key (admin). It stops working at once and stays listed
+      responses:
+        "204": { description: Revoked }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+
+  /me/signing-secret:
+    get:
+      operationId: mySigningSecret
+      summary: The signing secret of the key's own application
+      description: |
+        HTTP jobs are sent with X-Scheduler-Job, X-Scheduler-Run, X-Scheduler-Timestamp and
+        X-Scheduler-Signature: "v1=" + hex HMAC-SHA256(secret, "<timestamp>.<run id>.<raw body>").
+        During a rotation there are two, comma-separated.
+      responses:
+        "200":
+          description: Secrets
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SigningSecret" }
+
+  /applications/{app}/signing-secret:
+    parameters:
+      - $ref: "#/components/parameters/AppName"
+    get:
+      operationId: getSigningSecret
+      summary: An application's signing secret (admin)
+      responses:
+        "200":
+          description: Secrets
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SigningSecret" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+    post:
+      operationId: rotateSigningSecret
+      summary: Rotate the signing secret (admin). The previous one keeps signing for 24 hours
+      responses:
+        "200":
+          description: New secrets
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SigningSecret" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
 
   /jobs/{id}:
     parameters:
@@ -187,14 +462,25 @@ components:
     apiKey:
       type: http
       scheme: bearer
-      description: The value of the server's API_KEY environment variable.
+      description: The admin key (the server's API_KEY) or an application key.
 
   parameters:
+    AppName:
+      name: app
+      in: path
+      required: true
+      schema: { type: string }
     JobID:
       name: id
       in: path
       required: true
       schema: { type: string, example: 9f2c4e1a7b3d5f60 }
+
+    Code:
+      name: code
+      in: path
+      required: true
+      schema: { $ref: "#/components/schemas/Code" }
 
   responses:
     Error:
@@ -204,6 +490,47 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
 
   schemas:
+    SigningSecret:
+      type: object
+      properties:
+        app: { type: string }
+        secret: { type: string, example: whsec_3f9a... }
+        previousSecret: { type: string, description: Still signing, until 24 hours after the last rotation }
+
+    App:
+      type: object
+      properties:
+        name: { type: string, example: billing }
+        createdAt: { type: string, format: date-time }
+
+    Key:
+      type: object
+      properties:
+        id: { type: integer }
+        app: { type: string }
+        prefix: { type: string, example: lsk_3f9a0c1d2e4b5a6c }
+        label: { type: string }
+        createdAt: { type: string, format: date-time }
+        lastUsedAt: { type: string, format: date-time, description: Updated at most once a minute }
+        revokedAt: { type: string, format: date-time }
+
+    Code:
+      type: string
+      description: Your own unique name for a job. Letters, digits and `. _ - :`.
+      pattern: "^[A-Za-z0-9._:-]{1,128}$"
+      example: "invoice:42"
+
+    Schedule:
+      type: object
+      required: [name, fireAt, url]
+      properties:
+        name: { $ref: "#/components/schemas/Code" }
+        fireAt: { type: string, format: date-time, description: With a time zone, e.g. 2026-10-04T09:00:00Z }
+        url: { type: string, format: uri }
+        method: { type: string, enum: [GET, POST, PUT, PATCH, DELETE, HEAD], default: POST }
+        headers: { type: object, additionalProperties: { type: string } }
+        body: { description: Any JSON value. }
+
     JobSpec:
       type: object
       description: |
@@ -233,6 +560,23 @@ components:
           enum: [http, shell]
         http: { $ref: "#/components/schemas/HTTPTarget" }
         shell: { $ref: "#/components/schemas/ShellTarget" }
+        history:
+          type: string
+          enum: [all, failures, none]
+          default: all
+          description: Which runs are kept in the run history. The last run, fail streak and usage are kept anyway.
+        storeOutput:
+          type: boolean
+          default: true
+          description: Save the first 4 KB of the response body or command output.
+        retries:
+          type: integer
+          minimum: 0
+          maximum: 10
+          default: 3
+          description: |
+            How many more times a failed run is tried: 10 s later, then 1 minute, then every 5 minutes.
+            A 4xx answer is not retried (except 408, 425, 429). The job stays busy meanwhile.
         timeoutSeconds:
           type: integer
           minimum: 0
@@ -273,8 +617,13 @@ components:
         finishedAt: { type: string, format: date-time, description: Missing while running }
         status:
           type: string
-          enum: [running, success, failed]
-          description: "`running` only appears in the run history while a run is in progress"
+          enum: [running, retrying, success, failed]
+          description: |
+            `running` while a try is in progress; `retrying` after a failed try, until the next one at `retryAt`.
+        attempts: { type: integer, description: Tries so far; a retried run keeps its id }
+        retryAt: { type: string, format: date-time, description: Next try, while retrying }
+        httpStatus: { type: integer, description: Response status of the last try (http jobs) }
+        durationMs: { type: integer, description: Duration of the last try }
         output: { type: string, description: First 4 KB of the response body or command output }
         error: { type: string }
 
@@ -284,6 +633,9 @@ components:
         - type: object
           properties:
             id: { type: string, example: 9f2c4e1a7b3d5f60 }
+            code: { $ref: "#/components/schemas/Code" }
+            app: { type: string, description: Application that owns the job }
+            failStreak: { type: integer, description: Runs in a row that failed; 0 after a success }
             enabled: { type: boolean, description: false while paused }
             running: { type: boolean, description: true while a run is in progress }
             nextRunAt:
