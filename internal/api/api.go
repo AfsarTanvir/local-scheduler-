@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -72,6 +73,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /jobs/{id}", s.requireKey(s.getJob))
 	mux.HandleFunc("GET /jobs/{id}/runs", s.requireKey(s.listRuns))
 	mux.HandleFunc("DELETE /jobs/{id}", s.requireKey(s.deleteJob))
+	mux.HandleFunc("PATCH /jobs/{id}", s.requireKey(s.patchJob))
 	mux.HandleFunc("POST /jobs/{id}/run", s.requireKey(s.runJob))
 	mux.HandleFunc("POST /jobs/{id}/pause", s.requireKey(s.pauseJob))
 	mux.HandleFunc("POST /jobs/{id}/resume", s.requireKey(s.resumeJob))
@@ -265,7 +267,41 @@ func (s *Server) listJobs(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, jobs)
+	page, next, ok := pageJobs(w, r, jobs)
+	if !ok {
+		return
+	}
+	if next != "" {
+		w.Header().Set("X-Next-After", next)
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+// pageJobs returns one page of jobs (oldest first) for ?limit=N&after=<id>.
+// Without limit every job is returned, as before. next is the id to pass as
+// after for the following page, or "" on the last page.
+func pageJobs(w http.ResponseWriter, r *http.Request, jobs []job.Job) (page []job.Job, next string, ok bool) {
+	q := r.URL.Query()
+	if after := q.Get("after"); after != "" {
+		i := slices.IndexFunc(jobs, func(j job.Job) bool { return j.ID == after })
+		if i < 0 {
+			writeError(w, http.StatusBadRequest, "invalid_after", "after must be the id of a job in this list")
+			return nil, "", false
+		}
+		jobs = jobs[i+1:]
+	}
+	if q.Get("limit") == "" {
+		return jobs, "", true
+	}
+	n, err := strconv.Atoi(q.Get("limit"))
+	if err != nil || n < 1 || n > 500 {
+		writeError(w, http.StatusBadRequest, "invalid_limit", "limit must be a number from 1 to 500")
+		return nil, "", false
+	}
+	if len(jobs) > n {
+		return jobs[:n], jobs[n-1].ID, true
+	}
+	return jobs, "", true
 }
 
 func (s *Server) getJob(w http.ResponseWriter, r *http.Request) {
