@@ -27,8 +27,12 @@ func main() {
 	dbPath := getenv("DB_PATH", filepath.Join("data", "scheduler.db"))
 	allowShell := os.Getenv("ALLOW_SHELL_JOBS") == "true"
 	apiKey := os.Getenv("API_KEY")
-	if apiKey == "" {
+	localDev := os.Getenv("LOCAL_DEV") == "true"
+	switch {
+	case apiKey == "":
 		slog.Info("API_KEY is not set: anyone who can reach the API can manage jobs")
+	case localDev:
+		slog.Warn("LOCAL_DEV=true: requests without a key act as the admin; never use this on a shared server")
 	}
 	if allowShell {
 		slog.Warn("shell jobs are enabled: anyone who can manage jobs can run commands on this machine")
@@ -55,9 +59,11 @@ func main() {
 
 	// Wire the parts together: the API and the scheduler share one store.
 	sched := scheduler.New(st, runner.Run)
+	apiServer := api.New(st, sched, allowShell, apiKey)
+	apiServer.LocalDev = localDev
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           api.New(st, sched, allowShell, apiKey).Handler(),
+		Handler:           apiServer.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
