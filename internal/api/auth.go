@@ -115,7 +115,8 @@ func (s *Server) requireKey(next http.HandlerFunc) http.HandlerFunc {
 				writeError(w, http.StatusForbidden, "csrf", "send the header "+csrfHeader+" with changes made with a session cookie")
 				return
 			}
-			if c.viewer && r.URL.Path != "/logout" && !strings.HasSuffix(r.URL.Path, "/password") {
+			// Asking the assistant only reads, so viewers may ask too.
+			if c.viewer && r.URL.Path != "/logout" && r.URL.Path != "/assistant" && !strings.HasSuffix(r.URL.Path, "/password") {
 				writeError(w, http.StatusForbidden, "forbidden", "viewers can only look")
 				return
 			}
