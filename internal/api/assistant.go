@@ -203,6 +203,9 @@ func writeAIError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnprocessableEntity, "assistant_refused", err.Error())
 	case errors.Is(err, context.DeadlineExceeded):
 		writeError(w, http.StatusGatewayTimeout, "assistant_timeout", "the AI provider took too long")
+	case errors.Is(err, context.Canceled):
+		// Shutdown cancels requests; or the asker left, and nobody reads this.
+		writeError(w, http.StatusServiceUnavailable, "shutting_down", "the scheduler is shutting down; ask again after it restarts")
 	default:
 		// Details (addresses, model) go to the log, not to the asker.
 		slog.Error("assistant: AI provider failed", "err", err)
