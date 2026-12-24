@@ -175,3 +175,57 @@ func TestStatsSortAndStatus(t *testing.T) {
 		t.Fatalf("no key: %d", rec.Code)
 	}
 }
+
+func TestClearRuns(t *testing.T) {
+	send, x, y := reportServer(t) // one successful run each in x and y
+	type res struct{ Deleted int }
+	clear := func(path, key string) (int, int) {
+		t.Helper()
+		rec := send("DELETE", path, key, "")
+		var r res
+		json.Unmarshal(rec.Body.Bytes(), &r)
+		return rec.Code, r.Deleted
+	}
+	if code, _ := clear("/runs", "admin"); code != http.StatusBadRequest {
+		t.Fatalf("no filter: %d", code)
+	}
+	if code, _ := clear("/runs?status=running", "admin"); code != http.StatusBadRequest {
+		t.Fatalf("running: %d", code)
+	}
+	if code, _ := clear("/runs?before=yesterday", "admin"); code != http.StatusBadRequest {
+		t.Fatalf("bad time: %d", code)
+	}
+	if code, _ := clear("/runs?app=y", x); code != http.StatusForbidden {
+		t.Fatalf("x clears y: %d", code)
+	}
+	// y's job id, used with x's key: not found.
+	var yRuns []struct{ JobID string }
+	json.Unmarshal(send("GET", "/runs", y, "").Body.Bytes(), &yRuns)
+	if code, _ := clear("/runs?job="+yRuns[0].JobID, x); code != http.StatusNotFound {
+		t.Fatalf("x clears y's job: %d", code)
+	}
+	// x's key without a filter needs all=true, and clears only x's runs.
+	if code, _ := clear("/runs", x); code != http.StatusBadRequest {
+		t.Fatalf("x no filter: %d", code)
+	}
+	if code, n := clear("/runs?all=true", x); code != 200 || n != 1 {
+		t.Fatalf("x all: %d %d", code, n)
+	}
+	if code, n := clear("/runs?job="+yRuns[0].JobID+"&status=success", "admin"); code != 200 || n != 1 {
+		t.Fatalf("admin y's job: %d %d", code, n)
+	}
+	var left []any
+	json.Unmarshal(send("GET", "/runs", "admin", "").Body.Bytes(), &left)
+	if len(left) != 0 {
+		t.Fatalf("left: %v", left)
+	}
+	// Usage is kept, and the change is in the audit log.
+	var stats []struct{ Runs int }
+	json.Unmarshal(send("GET", "/stats", "admin", "").Body.Bytes(), &stats)
+	if len(stats) != 2 || stats[0].Runs != 1 {
+		t.Fatalf("usage: %+v", stats)
+	}
+	if !strings.Contains(send("GET", "/audit", "admin", "").Body.String(), "DELETE /runs") {
+		t.Fatal("not audited")
+	}
+}

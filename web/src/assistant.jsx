@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { post } from './api.js'
+import { api, post } from './api.js'
 
 // Assistant: questions about usage and state, answered from the server's
 // read-only tools. The conversation lives in this page only; each question
@@ -33,7 +33,7 @@ export function Assistant() {
     const id = conversation.current
     const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
     post('/assistant', { messages: history.map(({ role, text }) => ({ role, text })), timezone })
-      .then((r) => id === conversation.current && setTurns((t) => [...t, { role: 'assistant', text: r.answer, tools: r.tools }]))
+      .then((r) => id === conversation.current && setTurns((t) => [...t, { role: 'assistant', text: r.answer, tools: r.tools, actions: r.actions }]))
       .catch((e) => {
         if (id !== conversation.current) return
         setError(e)
@@ -48,7 +48,7 @@ export function Assistant() {
       <h1>Assistant</h1>
       <p className="muted small">
         Answers come from this scheduler's numbers. Only names, times and counts are sent to the AI provider: never URLs,
-        request bodies, run output or emails. It can read, not change anything.
+        request bodies, run output or keys. It can propose changes, but nothing changes until you press Confirm.
       </p>
       <section className="card chat">
         {turns.length === 0 && (
@@ -60,6 +60,7 @@ export function Assistant() {
           <div key={i} className={'turn ' + t.role}>
             <div className="bubble">{t.text}</div>
             {t.tools?.length > 0 && <div className="muted small">looked at: {[...new Set(t.tools)].join(', ')}</div>}
+            {t.actions?.map((a, j) => <Action key={j} a={a} />)}
           </div>
         ))}
         {busy && <div className="turn assistant"><div className="bubble muted">Thinking…</div></div>}
@@ -76,5 +77,47 @@ export function Assistant() {
         )}
       </form>
     </>
+  )
+}
+
+// Action is a change the assistant proposed. Nothing happens until Confirm,
+// which makes the API call with this login; the audit log marks it as
+// coming via the assistant.
+function Action({ a }) {
+  const [state, setState] = useState('ready') // ready, busy, done, dismissed
+  const [result, setResult] = useState(null)
+  const [error, setError] = useState(null)
+  const [password, setPassword] = useState('')
+  if (state === 'dismissed') return <div className="action muted small">Dismissed: {a.summary}</div>
+  const confirm = () => {
+    if (a.danger && !window.confirm(a.summary + '?\n\nThis cannot be undone.')) return
+    setState('busy')
+    setError(null)
+    const body = a.needsPassword ? { ...a.body, password } : a.body
+    api(a.method, a.path, body, { 'X-Assistant-Proposal': a.token }).then(
+      (r) => { setResult(r); setState('done') },
+      (e) => { setError(e); setState('ready') },
+    )
+  }
+  return (
+    <div className={'action' + (a.danger ? ' danger' : '')}>
+      <div>{a.summary}</div>
+      {state === 'done' ? (
+        <div className="small">
+          ✓ Done.{result?.deleted !== undefined && ` ${result.deleted} runs deleted.`}
+          {result?.key && <> Key (shown once, copy it now): <code>{result.key}</code></>}
+        </div>
+      ) : (
+        <div className="row">
+          {a.needsPassword && (
+            <input type="password" aria-label="Password for the new user" placeholder="Password for the new user (12+ characters)"
+              value={password} onChange={(e) => setPassword(e.target.value)} />
+          )}
+          <button onClick={confirm} disabled={state === 'busy' || (a.needsPassword && !password)}>Confirm</button>
+          <button className="link" onClick={() => setState('dismissed')} disabled={state === 'busy'}>Dismiss</button>
+        </div>
+      )}
+      {error && <div className="error small">{error.message}</div>}
+    </div>
   )
 }

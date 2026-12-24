@@ -439,3 +439,288 @@ func TestAssistantTimezone(t *testing.T) {
 		}
 	}
 }
+
+// proposals asks once with the given tool calls and returns the actions.
+func proposals(t *testing.T, send func(string, string, string, string) *httptest.ResponseRecorder, key string, p *scripted, calls ...func(ai.Request) (ai.Message, error)) ([]proposal, *scripted) {
+	t.Helper()
+	p.mu.Lock()
+	p.steps = append(calls, answer("Ready to confirm below."))
+	p.seen = nil
+	p.mu.Unlock()
+	rec := send("POST", "/assistant", key, ask("do it"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	var out struct{ Actions []proposal }
+	json.Unmarshal(rec.Body.Bytes(), &out)
+	return out.Actions, p
+}
+
+func TestAssistantProposesAndConfirmRuns(t *testing.T) {
+	p := &scripted{}
+	send, x, _ := assistantServer(t, p)
+	acts, _ := proposals(t, send, x, p, call("propose_pause_job", map[string]any{"job": "Nightly Invoices"}))
+	if len(acts) != 1 || acts[0].Method != "POST" || !strings.HasSuffix(acts[0].Path, "/pause") ||
+		acts[0].Summary != `Pause job "nightly invoices" (application x)` {
+		t.Fatalf("proposal: %+v", acts)
+	}
+	// Proposing changed nothing.
+	var jobs []job.Job
+	json.Unmarshal(send("GET", "/jobs", x, "").Body.Bytes(), &jobs)
+	if !jobs[0].Enabled {
+		t.Fatal("proposing paused the job")
+	}
+	// The model was told it is not done.
+	if res := p.lastResults(t); !strings.Contains(res, "Not done yet") {
+		t.Fatalf("result to model: %s", res)
+	}
+	// Confirming makes the call.
+	rec := sendVia(t, send, acts[0], x)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("confirm: %d %s", rec.Code, rec.Body)
+	}
+	json.Unmarshal(send("GET", "/jobs", x, "").Body.Bytes(), &jobs)
+	if jobs[0].Enabled {
+		t.Fatal("not paused after confirm")
+	}
+	// Now it is paused: pausing again is refused, resuming is proposed.
+	acts, p = proposals(t, send, x, p, call("propose_pause_job", map[string]any{"job": "nightly invoices"}))
+	if len(acts) != 0 || !strings.Contains(p.lastResults(t), "already paused") {
+		t.Fatalf("pause twice: %+v %s", acts, p.lastResults(t))
+	}
+}
+
+// sendVia makes a proposal's call as the page would.
+func sendVia(t *testing.T, send func(string, string, string, string) *httptest.ResponseRecorder, a proposal, key string) *httptest.ResponseRecorder {
+	t.Helper()
+	body := ""
+	if a.Body != nil {
+		b, _ := json.Marshal(a.Body)
+		body = string(b)
+	}
+	return send(a.Method, a.Path, key, body) // the X-Via marker is checked in TestAuditMarksAssistant
+}
+
+func TestAssistantActionScope(t *testing.T) {
+	p := &scripted{}
+	send, x, _ := assistantServer(t, p)
+	// An app key sees only its own jobs: y's job of the same name is not found
+	// as ambiguous, and admin tools are not offered.
+	acts, p := proposals(t, send, x, p, call("propose_delete_job", map[string]any{"job": "nightly invoices"}),
+		call("propose_delete_app", map[string]any{"name": "y"}))
+	if len(acts) != 1 || acts[0].Kind != "delete_job" || !acts[0].Danger || !strings.Contains(acts[0].Summary, "application x") {
+		t.Fatalf("x: %+v", acts)
+	}
+	if !strings.Contains(p.lastResults(t), "may not make this change") {
+		t.Fatalf("delete_app by an app key: %s", p.lastResults(t))
+	}
+	for _, tool := range p.seen[0].Tools {
+		if tool.Name == "propose_delete_app" || tool.Name == "list_keys" || tool.Name == "propose_create_user" {
+			t.Fatalf("%s offered to an app key", tool.Name)
+		}
+	}
+	// The admin sees both jobs of that name, so the app must be named.
+	acts, p = proposals(t, send, "admin", p, call("propose_run_job", map[string]any{"job": "nightly invoices"}),
+		call("propose_run_job", map[string]any{"job": "nightly invoices", "app": "y"}))
+	if !strings.Contains(p.seen[1].Messages[len(p.seen[1].Messages)-1].Results[0].Error, "2 jobs are named") ||
+		len(acts) != 1 || !strings.Contains(acts[0].Summary, "application y") {
+		t.Fatalf("ambiguous: %+v", acts)
+	}
+}
+
+func TestAssistantAdminProposals(t *testing.T) {
+	p := &scripted{}
+	send, _, _, st := assistantServerStore(t, p)
+	if _, err := st.CreateUser(store.User{Email: "v@example.com", PasswordHash: "x", Role: "viewer", CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	// list_keys gives ids and labels, never the keys or their prefixes.
+	_, p = proposals(t, send, "admin", p, call("list_keys", map[string]any{"app": "x"}))
+	if res := p.lastResults(t); !strings.Contains(res, `"label":"test"`) || strings.Contains(res, "lsk_") || strings.Contains(res, "prefix") {
+		t.Fatalf("keys: %s", res)
+	}
+	acts1, p := proposals(t, send, "admin", p,
+		call("propose_create_app", map[string]any{"name": "billing"}),
+		call("propose_create_app", map[string]any{"name": "x"}),
+		call("propose_create_key", map[string]any{"app": "x", "label": "ci"}),
+	)
+	acts2, _ := proposals(t, send, "admin", p,
+		call("propose_create_user", map[string]any{"email": "New@Example.com", "role": "viewer"}),
+		call("propose_set_role", map[string]any{"email": "v@example.com", "role": "owner"}),
+	)
+	acts := append(acts1, acts2...)
+	kinds := []string{}
+	for _, a := range acts {
+		kinds = append(kinds, a.Kind)
+	}
+	if strings.Join(kinds, ",") != "create_app,create_key,create_user,set_role" {
+		t.Fatalf("kinds: %v", kinds)
+	}
+	if !acts[2].NeedsPassword || acts[2].Body.(map[string]any)["email"] != "new@example.com" {
+		t.Fatalf("create user: %+v", acts[2])
+	}
+	if acts[3].Summary != "Make v@example.com an owner (now viewer)" || !acts[3].Danger || !acts[1].Danger || !acts[2].Danger {
+		t.Fatalf("set role: %+v; key danger %v; viewer user danger %v", acts[3], acts[1].Danger, acts[2].Danger)
+	}
+	// The proposals work when sent as they are.
+	for _, a := range acts[:2] {
+		if rec := sendVia(t, send, a, "admin"); rec.Code != http.StatusCreated {
+			t.Fatalf("%s: %d %s", a.Kind, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestAssistantClearHistoryProposal(t *testing.T) {
+	p := &scripted{}
+	send, x, _ := assistantServer(t, p)
+	acts, p := proposals(t, send, x, p,
+		call("propose_clear_history", map[string]any{"job": 42.0, "status": "failed"}),
+		call("propose_clear_history", map[string]any{}),
+		call("propose_clear_history", map[string]any{"status": "failed", "before": "2026-12-01T00:00:00Z"}),
+	)
+	p.mu.Lock()
+	notString := p.seen[1].Messages[len(p.seen[1].Messages)-1].Results[0].Error
+	first := p.seen[2].Messages[len(p.seen[2].Messages)-1].Results[0].Error
+	p.mu.Unlock()
+	if !strings.Contains(notString, "must be a string") {
+		t.Fatalf("job not a string: %q", notString)
+	}
+	if !strings.Contains(first, "all=true") {
+		t.Fatalf("no filter: %q", first)
+	}
+	if len(acts) != 1 || acts[0].Path != "/runs?before=2026-12-01T00%3A00%3A00Z&status=failed" ||
+		acts[0].Summary != "Delete all failed runs started before 2026-12-01 00:00 UTC, of application x from the history (usage counts are kept)" {
+		t.Fatalf("clear: %+v", acts)
+	}
+	if rec := sendVia(t, send, acts[0], x); rec.Code != http.StatusOK {
+		t.Fatalf("confirm: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestViewerGetsNoActionTools(t *testing.T) {
+	c := caller{admin: true, viewer: true}
+	if tools := actionTools(c); len(tools) != 0 {
+		t.Fatalf("viewer offered %d action tools", len(tools))
+	}
+	s := &Server{}
+	if _, err := s.propose(c, ai.Call{Name: "propose_pause_job", Args: map[string]any{"job": "x"}}); err == nil {
+		t.Fatal("viewer proposal accepted")
+	}
+	if !strings.Contains(changeRules(c), "viewer") {
+		t.Fatal("prompt for viewers")
+	}
+}
+
+func TestAuditMarksAssistant(t *testing.T) {
+	p := &scripted{steps: []func(ai.Request) (ai.Message, error){call("propose_create_app", map[string]any{"name": "via"}), answer("ok")}}
+	st := openStore(t)
+	srv := New(st, scheduler.New(st, fakeRun), false, "admin")
+	srv.AI = p
+	h := srv.Handler()
+	do := func(method, path, body string, hdr map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer admin")
+		for k, v := range hdr {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	var out struct{ Actions []proposal }
+	json.Unmarshal(do("POST", "/assistant", ask("q"), nil).Body.Bytes(), &out)
+	a := out.Actions[0]
+	if len(a.Token) != 32 {
+		t.Fatalf("token: %q", a.Token)
+	}
+	last := func() string {
+		entries, _ := st.Audit(store.AuditFilter{})
+		return entries[0].Actor
+	}
+	// A made-up token or one for another request is not marked.
+	do("POST", "/applications", `{"name":"other"}`, map[string]string{"X-Assistant-Proposal": "made-up"})
+	if last() != "admin" {
+		t.Fatalf("made-up token: %s", last())
+	}
+	do("DELETE", "/applications/other", "", map[string]string{"X-Assistant-Proposal": a.Token})
+	if last() != "admin" {
+		t.Fatalf("token used for another request: %s", last())
+	}
+	// A failed try (bad body) does not use up the token.
+	do(a.Method, a.Path, `{"name":"Not Valid"}`, map[string]string{"X-Assistant-Proposal": a.Token})
+	// The proposal's own request is, once.
+	b, _ := json.Marshal(a.Body)
+	do(a.Method, a.Path, string(b), map[string]string{"X-Assistant-Proposal": a.Token})
+	if last() != "ai:admin" {
+		t.Fatalf("confirmed: %s", last())
+	}
+	do("DELETE", "/applications/via", "", nil)
+	do(a.Method, a.Path, string(b), map[string]string{"X-Assistant-Proposal": a.Token})
+	if last() != "admin" {
+		t.Fatalf("token used twice: %s", last())
+	}
+	// A token works only for the caller it was given to.
+	var out2 struct{ Actions []proposal }
+	p.mu.Lock()
+	p.steps = []func(ai.Request) (ai.Message, error){call("propose_create_app", map[string]any{"name": "via2"}), answer("ok")}
+	p.mu.Unlock()
+	json.Unmarshal(do("POST", "/assistant", ask("q"), nil).Body.Bytes(), &out2)
+	if !srv.tokens.use(out2.Actions[0].Token, "admin", "POST", "/applications", time.Now()) {
+		t.Fatal("admin's own token refused")
+	}
+	srv.tokens.issue(&out2.Actions[0], "admin", time.Now())
+	if srv.tokens.use(out2.Actions[0].Token, "key:lsk_other", "POST", "/applications", time.Now()) {
+		t.Fatal("another caller used the admin's token")
+	}
+}
+
+func TestAssistantKeepsProposalsWhenItGivesUp(t *testing.T) {
+	p := &scripted{steps: []func(ai.Request) (ai.Message, error){call("propose_run_job", map[string]any{"job": "nightly invoices"})}}
+	for range assistantRounds - 1 {
+		p.steps = append(p.steps, call("status_now", nil))
+	}
+	send, x, _ := assistantServer(t, p)
+	rec := send("POST", "/assistant", x, ask("q"))
+	var out struct{ Actions []proposal }
+	json.Unmarshal(rec.Body.Bytes(), &out)
+	if rec.Code != http.StatusOK || len(out.Actions) != 1 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAssistantKeepsProposalsWhenProviderFails(t *testing.T) {
+	p := &scripted{steps: []func(ai.Request) (ai.Message, error){
+		call("propose_run_job", map[string]any{"job": "nightly invoices"}),
+		func(ai.Request) (ai.Message, error) { return ai.Message{}, ai.ErrRateLimited },
+	}}
+	send, x, _ := assistantServer(t, p)
+	rec := send("POST", "/assistant", x, ask("q"))
+	var out struct{ Actions []proposal }
+	json.Unmarshal(rec.Body.Bytes(), &out)
+	if rec.Code != http.StatusOK || len(out.Actions) != 1 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAssistantProposalWithEmptyAnswer(t *testing.T) {
+	p := &scripted{steps: []func(ai.Request) (ai.Message, error){
+		call("propose_create_key", map[string]any{"app": "x", "label": strings.Repeat("ক", 40)}), // 120 bytes
+		call("propose_run_job", map[string]any{"job": "nightly invoices", "app": "x"}),
+		answer(" "),
+	}}
+	send, _, _ := assistantServer(t, p)
+	rec := send("POST", "/assistant", "admin", ask("q"))
+	var out struct {
+		Answer  string
+		Actions []proposal
+	}
+	json.Unmarshal(rec.Body.Bytes(), &out)
+	if rec.Code != http.StatusOK || len(out.Actions) != 1 || out.Answer == "" {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if r := p.seen[1].Messages[len(p.seen[1].Messages)-1].Results[0]; !strings.Contains(r.Error, "too long") {
+		t.Fatalf("long label: %+v", r)
+	}
+}

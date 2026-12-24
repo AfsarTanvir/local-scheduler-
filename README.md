@@ -183,6 +183,7 @@ print(job["id"], job["nextRunAt"])
 | `GET` | `/stats?groupBy=app\|job\|hour&from=&to=&app=&job=&sort=&limit=` | Usage: runs, failures, retries, total, average and max time. Kept after runs are deleted. `sort=totalMs\|failures\|runs\|retries\|maxMs\|avgMs` puts the biggest first: `groupBy=job&sort=failures&limit=10` is the 10 jobs that failed most |
 | `GET` | `/status?app=&next=` | Now: runs in progress, runs waiting to retry, job and paused counts, the next jobs due |
 | `POST` | `/assistant` | Ask the AI assistant (read-only) about usage and state: `{"messages":[{"role":"user","text":"Which job failed most this week?"}]}`. Off unless `AI_PROVIDER` is set; see below |
+| `DELETE` | `/runs?app=&job=&status=success\|failed&before=` | Clear finished runs from the history (`all=true` for all). Runs in progress and usage counts are kept. Returns `{"deleted": n}` |
 | `GET` | `/runs?status=failed&from=&to=&app=&limit=&before=` | Runs across jobs, newest first. Next page: `before=<last id>` |
 | `GET` | `/audit?from=&to=&app=&limit=&before=` | Changes made through the API (every non-GET request, refused ones too), newest first |
 | `POST` | `/applications` | Create an application (admin) |
@@ -400,8 +401,14 @@ AI_PROVIDER=gemini AI_API_KEY=<key from Google AI Studio> AI_MODEL=<model id> ./
   of applications and jobs, schedules, times and counts. It never sees target URLs, headers,
   request bodies, run output, error text or emails. Google may use what is sent on its **free tier**
   to improve its products; use a paid key if even job names are confidential.
-- **Read-only.** The tools only read, and see only what the person asking may see (an
-  application key: its own application). Viewers may ask too. Every question is in the audit log.
+- **Changes need your click.** The tools see only what the person asking may see (an
+  application key: its own application). For a change (pause, resume, run or delete a job; clear
+  history; create or delete an application; create or revoke a key; create a user, change a role,
+  disable a user) the assistant only *proposes*: the server finds the target, writes the
+  description itself and the page shows it with a **Confirm** button. Confirm makes the normal API
+  call with your own login, so every usual check applies, and the audit log shows the actor as
+  `ai:<you>` (only for that proposal's own request, once, within 15 minutes). Passwords are typed on the page and new keys shown there; neither reaches the model,
+  and the model is never given a list of users' emails. Viewers may ask, not change.
 - **Quotas.** One question takes two or more requests. Free tiers are small (Gemini: as few as
   5 requests a minute and 20 a day for some models). `AI_REQUESTS_PER_MINUTE` (default 5) keeps the
   server under the per-minute limit. One question per 5 requests a minute is answered at a
