@@ -118,12 +118,20 @@ func (s *SQLite) Stats(f StatsFilter) ([]StatRow, error) {
 
 // Snapshot is what is going on right now.
 type Snapshot struct {
-	Jobs     int64     `json:"jobs"`
-	Paused   int64     `json:"paused"`
-	Running  []NowRun  `json:"running"`  // runs in progress
-	Retrying []NowRun  `json:"retrying"` // runs waiting for their next attempt
-	Next     []NextJob `json:"next"`     // the next jobs due, soonest first
+	Jobs   int64 `json:"jobs"`
+	Paused int64 `json:"paused"`
+	// Runs in progress and runs waiting for their next try: how many, and
+	// the oldest snapshotListMax of each.
+	RunningCount  int64     `json:"runningCount"`
+	RetryingCount int64     `json:"retryingCount"`
+	Running       []NowRun  `json:"running"`
+	Retrying      []NowRun  `json:"retrying"`
+	Next          []NextJob `json:"next"` // the next jobs due, soonest first
 }
+
+// snapshotListMax caps Snapshot's lists of runs, which also go to the AI
+// assistant: after a crash or under load there can be thousands.
+const snapshotListMax = 50
 
 // NowRun is a run in progress or waiting to retry.
 type NowRun struct {
@@ -156,34 +164,40 @@ func (s *SQLite) Snapshot(appID int64, next int) (Snapshot, error) {
 		Scan(&snap.Jobs, &snap.Paused); err != nil {
 		return snap, err
 	}
-	rows, err := s.db.Query(`SELECT r.id, j.id, json_extract(j.spec, '$.name'), a.name, r.started_at, r.attempts, r.retry_at, r.status
-		FROM runs r JOIN jobs j ON j.id = r.job_id JOIN applications a ON a.id = j.application_id
-		WHERE r.status IN ('running', 'retrying')`+appCond+` ORDER BY r.id`, args...)
-	if err != nil {
-		return snap, err
-	}
-	defer rows.Close()
 	snap.Running, snap.Retrying, snap.Next = []NowRun{}, []NowRun{}, []NextJob{}
-	for rows.Next() {
-		var n NowRun
-		var started int64
-		var retryAt sql.NullInt64
-		var status string
-		if err := rows.Scan(&n.RunID, &n.JobID, &n.JobName, &n.App, &started, &n.Attempts, &retryAt, &status); err != nil {
+	for _, st := range []struct {
+		status string
+		count  *int64
+		list   *[]NowRun
+	}{{"running", &snap.RunningCount, &snap.Running}, {"retrying", &snap.RetryingCount, &snap.Retrying}} {
+		from := ` FROM runs r JOIN jobs j ON j.id = r.job_id JOIN applications a ON a.id = j.application_id
+			WHERE r.status = ?` + appCond
+		qargs := append([]any{st.status}, args...)
+		if err := s.db.QueryRow(`SELECT count(*)`+from, qargs...).Scan(st.count); err != nil {
 			return snap, err
 		}
-		n.StartedAt, n.RetryAt = parseTime(started), optTime(retryAt)
-		if status == "running" {
-			snap.Running = append(snap.Running, n)
-		} else {
-			snap.Retrying = append(snap.Retrying, n)
+		rows, err := s.db.Query(`SELECT r.id, j.id, json_extract(j.spec, '$.name'), a.name, r.started_at, r.attempts, r.retry_at`+
+			from+` ORDER BY r.id LIMIT ?`, append(qargs, snapshotListMax)...)
+		if err != nil {
+			return snap, err
+		}
+		for rows.Next() {
+			var n NowRun
+			var started int64
+			var retryAt sql.NullInt64
+			if err := rows.Scan(&n.RunID, &n.JobID, &n.JobName, &n.App, &started, &n.Attempts, &retryAt); err != nil {
+				rows.Close()
+				return snap, err
+			}
+			n.StartedAt, n.RetryAt = parseTime(started), optTime(retryAt)
+			*st.list = append(*st.list, n)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return snap, err
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return snap, err
-	}
-	rows.Close()
-	rows, err = s.db.Query(`SELECT j.id, json_extract(j.spec, '$.name'), a.name, j.next_run_at
+	rows, err := s.db.Query(`SELECT j.id, json_extract(j.spec, '$.name'), a.name, j.next_run_at
 		FROM jobs j JOIN applications a ON a.id = j.application_id
 		WHERE j.enabled = 1 AND j.next_run_at IS NOT NULL`+appCond+` ORDER BY j.next_run_at LIMIT ?`, append(args, next)...)
 	if err != nil {

@@ -8,14 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"time"
 )
 
 // Gemini calls Google's generateContent REST API with function calling.
 type Gemini struct {
 	key, model, base string
 	client           *http.Client
-	retryWait        time.Duration // before the one retry after a 503
 }
 
 func (g *Gemini) Name() string { return "gemini" }
@@ -134,16 +132,7 @@ func (g *Gemini) Send(ctx context.Context, req Request) (Message, error) {
 	if err != nil {
 		return Message{}, err
 	}
-	// A 503 (overloaded) is often gone a moment later: try once more.
 	status, raw, err := g.post(ctx, b)
-	if err == nil && status == http.StatusServiceUnavailable {
-		select {
-		case <-ctx.Done():
-			return Message{}, ctx.Err()
-		case <-time.After(g.retryWait):
-		}
-		status, raw, err = g.post(ctx, b)
-	}
 	if err != nil {
 		return Message{}, err
 	}

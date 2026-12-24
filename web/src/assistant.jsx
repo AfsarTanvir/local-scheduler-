@@ -1,0 +1,80 @@
+import { useEffect, useRef, useState } from 'react'
+import { post } from './api.js'
+
+// Assistant: questions about usage and state, answered from the server's
+// read-only tools. The conversation lives in this page only; each question
+// sends the history so far (text only) to the server.
+const examples = [
+  'Which application used the most time in the last 7 days?',
+  'Which 5 jobs failed most this week?',
+  'What is running right now, and what runs next?',
+  'How many runs failed yesterday, per hour?',
+]
+
+export function Assistant() {
+  const [turns, setTurns] = useState([]) // { role: 'user' | 'assistant', text, tools? }
+  const [text, setText] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const end = useRef(null)
+  const conversation = useRef(0) // replies to an older conversation are dropped
+  useEffect(() => { end.current?.scrollIntoView({ block: 'end' }) }, [turns, busy]) // braces: return nothing, not scrollIntoView's result
+
+  const send = (q) => {
+    q = q.trim()
+    if (!q || busy) return
+    const all = [...turns, { role: 'user', text: q }]
+    setTurns(all) // the page keeps everything; the server gets the last 20, starting with a question
+    let history = all.slice(-20)
+    if (history[0].role === 'assistant') history = history.slice(1)
+    setText('')
+    setError(null)
+    setBusy(true)
+    const id = conversation.current
+    const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    post('/assistant', { messages: history.map(({ role, text }) => ({ role, text })), timezone })
+      .then((r) => id === conversation.current && setTurns((t) => [...t, { role: 'assistant', text: r.answer, tools: r.tools }]))
+      .catch((e) => {
+        if (id !== conversation.current) return
+        setError(e)
+        setTurns((t) => t.slice(0, -1)) // let them send the question again
+        setText(q)
+      })
+      .finally(() => setBusy(false))
+  }
+
+  return (
+    <>
+      <h1>Assistant</h1>
+      <p className="muted small">
+        Answers come from this scheduler's numbers. Only names, times and counts are sent to the AI provider: never URLs,
+        request bodies, run output or emails. It can read, not change anything.
+      </p>
+      <section className="card chat">
+        {turns.length === 0 && (
+          <div className="examples">
+            {examples.map((q) => <button key={q} onClick={() => send(q)}>{q}</button>)}
+          </div>
+        )}
+        {turns.map((t, i) => (
+          <div key={i} className={'turn ' + t.role}>
+            <div className="bubble">{t.text}</div>
+            {t.tools?.length > 0 && <div className="muted small">looked at: {[...new Set(t.tools)].join(', ')}</div>}
+          </div>
+        ))}
+        {busy && <div className="turn assistant"><div className="bubble muted">Thinking…</div></div>}
+        <div ref={end} />
+      </section>
+      {error && <div className="error">{error.message}</div>}
+      <form className="ask" onSubmit={(e) => { e.preventDefault(); send(text) }}>
+        <textarea aria-label="Question" value={text} maxLength={2000} rows={2} placeholder="Ask about usage, failures, what is running…"
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(text) } }} />
+        <button type="submit" disabled={busy || !text.trim()}>Ask</button>
+        {turns.length > 0 && (
+          <button type="button" disabled={busy} onClick={() => { conversation.current++; setTurns([]); setError(null) }}>New conversation</button>
+        )}
+      </form>
+    </>
+  )
+}

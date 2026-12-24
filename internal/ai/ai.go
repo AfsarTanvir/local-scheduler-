@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -52,7 +54,7 @@ type Result struct {
 }
 
 // Tool is something the model may ask to run. Parameters is a JSON Schema
-// object ({"type":"object","properties":{...}}).
+// object ({"type":"object","properties":{...}}); nil for a tool without any.
 type Tool struct {
 	Name        string
 	Description string
@@ -112,9 +114,36 @@ func New(c Config) (Provider, error) {
 		if base == "" {
 			base = "https://generativelanguage.googleapis.com/v1beta"
 		}
+		if err := checkBaseURL(base); err != nil {
+			return nil, err
+		}
 		return &Gemini{key: c.APIKey, model: c.Model, base: strings.TrimRight(base, "/"),
-			client: &http.Client{Timeout: c.Timeout}, retryWait: 2 * time.Second}, nil
+			client: &http.Client{Timeout: c.Timeout}}, nil
 	default:
 		return nil, fmt.Errorf("unknown AI_PROVIDER %q (supported: gemini)", c.Provider)
 	}
+}
+
+// checkBaseURL refuses plain http except to this machine: the key is sent
+// with every request.
+func checkBaseURL(base string) error {
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("AI_BASE_URL %q is not a URL", base)
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		if ip := net.ParseIP(u.Hostname()); u.Hostname() == "localhost" || (ip != nil && ip.IsLoopback()) {
+			return nil
+		}
+	}
+	return fmt.Errorf("AI_BASE_URL must use https (plain http only to this machine), got %q", base)
+}
+
+// Admitter is a provider that decides whether a question of several
+// requests may start now; see Limited.
+type Admitter interface {
+	Admit(turns int, within time.Duration) (done func(), ok bool)
 }

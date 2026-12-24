@@ -41,6 +41,7 @@ type Server struct {
 
 	limiter      *limiter
 	loginLimiter *limiter
+	aiLimiter    *limiter // questions to the assistant, per caller
 
 	// SecureCookies marks the session cookie Secure even without TLS here,
 	// for servers behind a proxy that does TLS.
@@ -59,7 +60,7 @@ func (s *Server) SetRateLimit(perMinute int) {
 // New returns the API. An empty apiKey leaves the API open, which is fine
 // when only this machine can reach it.
 func New(st store.Store, sched *scheduler.Scheduler, allowShell bool, apiKey string) *Server {
-	return &Server{store: st, sched: sched, allowShell: allowShell, apiKey: apiKey, loginLimiter: newLimiter(loginsPerMinute)}
+	return &Server{store: st, sched: sched, allowShell: allowShell, apiKey: apiKey, loginLimiter: newLimiter(loginsPerMinute), aiLimiter: newLimiter(assistantPerMin)}
 }
 
 // Handler returns all routes. Method and {id} patterns need Go 1.22+.
@@ -109,6 +110,7 @@ func (s *Server) Handler() http.Handler {
 	// Usage, runs across jobs and the audit log, for dashboards.
 	mux.HandleFunc("GET /stats", s.requireKey(s.stats))
 	mux.HandleFunc("GET /status", s.requireKey(s.status))
+	mux.HandleFunc("POST /assistant", s.requireKey(s.assistant))
 	mux.HandleFunc("GET /runs", s.requireKey(s.findRuns))
 	mux.HandleFunc("GET /audit", s.requireKey(s.auditLog))
 
@@ -128,7 +130,7 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	c := callerOf(r)
-	me := map[string]any{"admin": c.admin, "app": c.app}
+	me := map[string]any{"admin": c.admin, "app": c.app, "assistant": s.AI != nil}
 	if c.user != "" {
 		role := "owner"
 		if c.viewer {
