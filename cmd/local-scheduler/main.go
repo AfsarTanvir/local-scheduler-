@@ -108,10 +108,16 @@ func main() {
 	if localDev && !isLoopback(listenAddr) {
 		slog.Info("LOCAL_DEV=true on a network address: requests without a key are let in only from this machine; others need a key or a login", "addr", listenAddr)
 	}
+	// Requests use reqCtx, canceled when shutdown starts, so a long wait
+	// such as an assistant answer ends at once instead of holding up the
+	// time running jobs get to finish.
+	reqCtx, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
 	srv := &http.Server{
 		Addr:              listenAddr,
 		Handler:           apiServer.Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return reqCtx },
 	}
 
 	// ctx is canceled on Ctrl+C (SIGINT) or `docker stop` (SIGTERM).
@@ -131,12 +137,17 @@ func main() {
 	<-ctx.Done()
 	slog.Info("shutting down")
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer cancel()
 	// First stop accepting API requests, then let running jobs finish.
-	if err := srv.Shutdown(shutdownCtx); err != nil {
+	// Each step has its own timeout: a slow request must not use up the
+	// time running jobs get.
+	cancelRequests()
+	httpCtx, cancelHTTP := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelHTTP()
+	if err := srv.Shutdown(httpCtx); err != nil {
 		slog.Error("http shutdown failed", "err", err)
 	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
 	if err := sched.Stop(shutdownCtx); err != nil {
 		slog.Error("scheduler shutdown failed", "err", err)
 	}

@@ -118,11 +118,15 @@ func New(c Config) (Provider, error) {
 			return nil, err
 		}
 		return &Gemini{key: c.APIKey, model: c.Model, base: strings.TrimRight(base, "/"),
-			client: &http.Client{Timeout: c.Timeout}}, nil
+			client: &http.Client{Timeout: c.Timeout, CheckRedirect: noRedirect}}, nil
 	default:
 		return nil, fmt.Errorf("unknown AI_PROVIDER %q (supported: gemini)", c.Provider)
 	}
 }
+
+// noRedirect stops the client following redirects: Go would resend the
+// key header to wherever the redirect points, plain http included.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // checkBaseURL refuses plain http except to this machine: the key is sent
 // with every request.

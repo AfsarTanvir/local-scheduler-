@@ -147,6 +147,27 @@ func TestGeminiTimeout(t *testing.T) {
 	}
 }
 
+// A redirect is not followed: Go would resend the key header to the new
+// address, plain http and other hosts included.
+func TestGeminiNoRedirect(t *testing.T) {
+	var leaked bool
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaked = true
+	}))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+"/steal", http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	p, _ := New(Config{Provider: "gemini", APIKey: "k", Model: "m", BaseURL: srv.URL, Timeout: time.Second})
+	if _, err := p.Send(context.Background(), Request{Messages: []Message{{Role: RoleUser, Text: "q"}}}); err == nil {
+		t.Fatal("a redirect was taken as an answer")
+	}
+	if leaked {
+		t.Fatal("the redirect was followed with the key")
+	}
+}
+
 func TestNewConfig(t *testing.T) {
 	if p, err := New(Config{}); p != nil || err != nil {
 		t.Fatalf("off: %v %v", p, err)
