@@ -30,7 +30,12 @@ const shot = async (name) => {
   writeFileSync(`${SHOTS}/${name}.png`, Buffer.from(m.result.data, 'base64'))
 }
 // Sets a React-controlled field: the native setter, then the event React listens to.
-const fill = (id, value) => js(`(() => {
+// A select may still be loading its options (the application list does), and
+// picking one that is not there yet would silently pick nothing.
+const fill = async (id, value) => {
+  const option = `(() => { const el = document.getElementById(${JSON.stringify(id)}); return el?.tagName !== 'SELECT' || [...el.options].some((o) => o.value === ${JSON.stringify(value)}) })()`
+  if (!(await until(option))) throw new Error(`${id} has no option ${value}`)
+  return js(`(() => {
   const el = document.getElementById(${JSON.stringify(id)})
   if (!el) throw new Error('no field ' + ${JSON.stringify(id)})
   const proto = el.tagName === 'SELECT' ? HTMLSelectElement : el.tagName === 'TEXTAREA' ? HTMLTextAreaElement : HTMLInputElement
@@ -38,6 +43,7 @@ const fill = (id, value) => js(`(() => {
   el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }))
   return true
 })()`)
+}
 const clickText = (text) => js(`(() => {
   const b = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === ${JSON.stringify(text)})
   if (!b) return false
