@@ -362,7 +362,7 @@ paths:
         "422": { description: The provider refused to answer, $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
         "502": { description: "The provider failed, refused the key (assistant_key) or the assistant needed too many steps", $ref: "#/components/responses/Error" }
-        "503": { description: "Off (assistant_off) or the provider is busy or out of quota (assistant_busy)", $ref: "#/components/responses/Error" }
+        "503": { description: "Off (assistant_off) or the provider is busy or out of quota (assistant_busy), or the scheduler is stopping (shutting_down)", $ref: "#/components/responses/Error" }
         "504": { $ref: "#/components/responses/Error" }
 
   /runs:

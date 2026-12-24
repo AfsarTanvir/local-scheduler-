@@ -258,6 +258,8 @@ curl -X PATCH localhost:8080/jobs/<id> -d '{"retries": 5, "schedule": "0 3 * * *
   A one-time job has only that run, so it waits for the running one (e.g. a "run now") to finish instead.
 - **Missed runs** (paused, machine asleep) turn into one catch-up run, then the normal schedule continues.
 - **Shutdown** (`Ctrl+C` / `docker stop`): no new runs start; running jobs get 30 seconds to finish.
+  Docker itself kills a container after 10 seconds, so use `docker stop -t 40` (or `stop_grace_period: 40s` in
+  Compose) if jobs can run longer than that.
 - **Crash** (`kill -9`, power loss): on the next start, runs that were in progress are marked `failed`
   ("interrupted") and are not repeated. Their jobs continue with the next scheduled run.
 
