@@ -402,6 +402,9 @@ The scheduler does what anyone who can reach its API tells it to. Keep that in m
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | (none) | Creates this dashboard owner at startup if no user has the email. Unset the password afterwards |
 | `SECURE_COOKIES` | `false` | `true`: the session cookie is only sent over HTTPS (set it behind a TLS proxy) |
 | `LOCAL_DEV` | `false` | `true`: with `API_KEY` set, requests without a key may still create and delete named schedules (`/schedules`), nothing else. Only on your own machine |
+| `AI_PROVIDER` | (none) | `gemini` turns the dashboard's assistant on. Off when empty |
+| `AI_API_KEY` | (none) | The provider's key (for Gemini, from Google AI Studio). Never logged |
+| `AI_MODEL` | (none) | The model id, e.g. one from Google AI Studio's model list. Required with `AI_PROVIDER`, as model names change often |
 | `ALLOW_SHELL_JOBS` | `false` | Set to `true` to allow shell jobs. They run commands on this machine, so only enable this when the API is not reachable by others |
 
 ## Project structure

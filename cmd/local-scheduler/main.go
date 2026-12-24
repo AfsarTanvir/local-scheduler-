@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"github.com/AfsarTanvir/local-scheduler-/internal/ai"
 	"log/slog"
 	"net"
 	"net/http"
@@ -72,6 +73,17 @@ func main() {
 	sched := scheduler.New(st, runner.Run)
 	apiServer := api.New(st, sched, allowShell, apiKey)
 	apiServer.LocalDev = localDev
+	// The assistant is off unless a provider is set. A wrong setting stops
+	// the start, rather than failing later in the dashboard.
+	assistant, err := ai.New(ai.Config{Provider: os.Getenv("AI_PROVIDER"), APIKey: os.Getenv("AI_API_KEY"), Model: os.Getenv("AI_MODEL")})
+	if err != nil {
+		slog.Error("AI assistant settings", "err", err)
+		os.Exit(1)
+	}
+	if assistant != nil {
+		apiServer.AI = assistant
+		slog.Info("AI assistant on: names and numbers from this scheduler are sent to the provider", "provider", assistant.Name(), "model", os.Getenv("AI_MODEL"))
+	}
 	apiServer.SetRateLimit(rateLimit)
 	apiServer.SecureCookies = os.Getenv("SECURE_COOKIES") == "true"
 	if email := os.Getenv("ADMIN_EMAIL"); email != "" {
