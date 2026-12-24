@@ -23,8 +23,12 @@ import (
 	"github.com/AfsarTanvir/local-scheduler-/internal/store"
 )
 
-// shutdownTimeout is how long running jobs and requests get to finish on shutdown.
-const shutdownTimeout = 30 * time.Second
+// How long running jobs and API requests get to finish on shutdown. Both
+// start counting at the signal.
+const (
+	shutdownTimeout     = 30 * time.Second
+	httpShutdownTimeout = 5 * time.Second
+)
 
 func main() {
 	port := getenv("PORT", "8080")
@@ -137,18 +141,21 @@ func main() {
 	<-ctx.Done()
 	slog.Info("shutting down")
 
-	// First stop accepting API requests, then let running jobs finish.
-	// Each step has its own timeout: a slow request must not use up the
-	// time running jobs get.
+	// Stop starting jobs right away, and let the running ones finish while
+	// the API closes. Closing the API first would let new jobs start for as
+	// long as one slow client keeps its connection open.
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	jobsDone := make(chan error, 1)
+	go func() { jobsDone <- sched.Stop(shutdownCtx) }()
+
 	cancelRequests()
-	httpCtx, cancelHTTP := context.WithTimeout(context.Background(), 5*time.Second)
+	httpCtx, cancelHTTP := context.WithTimeout(context.Background(), httpShutdownTimeout)
 	defer cancelHTTP()
 	if err := srv.Shutdown(httpCtx); err != nil {
 		slog.Error("http shutdown failed", "err", err)
 	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer cancel()
-	if err := sched.Stop(shutdownCtx); err != nil {
+	if err := <-jobsDone; err != nil {
 		slog.Error("scheduler shutdown failed", "err", err)
 	}
 	slog.Info("stopped")
