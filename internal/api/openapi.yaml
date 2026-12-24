@@ -319,7 +319,7 @@ paths:
               type: object
               required: [messages]
               properties:
-                timezone: { type: string, description: "The asker's IANA time zone, e.g. Asia/Dhaka: \"today\" means their today. Default UTC" }
+                timezone: { type: string, description: "The asker's IANA time zone, e.g. Asia/Dhaka: \"today\" means their today. Default UTC, also used when the name is unknown here" }
                 messages:
                   type: array
                   maxItems: 20

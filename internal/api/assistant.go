@@ -53,12 +53,12 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request) {
 	}
 	loc := time.UTC
 	if in.Timezone != "" {
-		l, err := time.LoadLocation(in.Timezone)
-		if err != nil || in.Timezone == "Local" {
-			writeError(w, http.StatusBadRequest, "invalid_timezone", "timezone must be an IANA name, e.g. Asia/Dhaka")
-			return
+		// The page sends the browser's zone, which the person cannot change
+		// there; a name this server does not know (such as Etc/Unknown or
+		// one newer than its tzdata) falls back to UTC instead of refusing.
+		if l, err := time.LoadLocation(in.Timezone); err == nil && in.Timezone != "Local" {
+			loc = l
 		}
-		loc = l
 	}
 	// A conversation starts with a question: drop answers whose question
 	// was cut off the front of a long history.

@@ -433,9 +433,18 @@ func TestAssistantTimezone(t *testing.T) {
 	if sys := p.seen[0].System; !strings.Contains(sys, "Asia/Dhaka") || !strings.Contains(sys, time.Now().In(time.FixedZone("BDT", 6*3600)).Format("2006-01-02")) {
 		t.Fatalf("prompt: %s", sys)
 	}
-	for _, tz := range []string{"Mars/Base", "Local"} {
-		if rec := send("POST", "/assistant", "admin", `{"timezone":"`+tz+`","messages":[{"role":"user","text":"q"}]}`); rec.Code != http.StatusBadRequest {
-			t.Errorf("%s: %d", tz, rec.Code)
+	// The page sends the browser's zone; one this server cannot load
+	// falls back to UTC instead of making every question fail.
+	for _, tz := range []string{"Etc/Unknown", "Local"} { // 3 questions a minute per asker
+		p.mu.Lock()
+		p.seen = nil
+		p.mu.Unlock()
+		if rec := send("POST", "/assistant", "admin", `{"timezone":"`+tz+`","messages":[{"role":"user","text":"q"}]}`); rec.Code != http.StatusOK {
+			t.Errorf("%s: %d %s", tz, rec.Code, rec.Body)
+			continue
+		}
+		if sys := p.seen[0].System; !strings.Contains(sys, "UTC") || strings.Contains(sys, tz) {
+			t.Errorf("%s: prompt: %s", tz, sys)
 		}
 	}
 }
