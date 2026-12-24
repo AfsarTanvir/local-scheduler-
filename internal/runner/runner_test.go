@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -83,6 +84,67 @@ func TestHTTPTimeout(t *testing.T) {
 	}
 	if took := time.Since(start); took > 3*time.Second {
 		t.Fatalf("timeout did not stop the request, took %s", took)
+	}
+}
+
+// startsAnswer sends a 200 and the start of a body, then calls rest.
+func startsAnswer(t *testing.T, size int, rest func(r *http.Request)) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, strings.Repeat("a", size))
+		w.(http.Flusher).Flush()
+		rest(r)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// A target may send its 200 first and do the work while the body is open:
+// the run is over only when the body is, however much of it is kept.
+func TestHTTPTimeoutWhileReadingBody(t *testing.T) {
+	for _, size := range []int{10, 3 * maxOutput} {
+		t.Run(fmt.Sprint(size, " bytes"), func(t *testing.T) {
+			t.Parallel()
+			srv := startsAnswer(t, size, func(r *http.Request) { <-r.Context().Done() })
+			j := httpJob(srv.URL)
+			j.TimeoutSeconds = 3
+			run := Run(context.Background(), j)
+			if run.Status != job.StatusFailed || run.Error != "timed out after 3s" || run.HTTPStatus != 200 || !strings.Contains(run.Output, "aaaaaaaaaa") {
+				t.Fatalf("want a timeout that keeps the output so far, got %+v", run)
+			}
+		})
+	}
+}
+
+func TestHTTPConnectionLostWhileReadingBody(t *testing.T) {
+	srv := startsAnswer(t, 10, func(*http.Request) { panic(http.ErrAbortHandler) })
+	run := Run(context.Background(), httpJob(srv.URL))
+	if run.Status != job.StatusFailed || !strings.Contains(run.Error, "reading the response") || !run.Retryable() {
+		t.Fatalf("want a failure worth a retry, got %+v", run)
+	}
+}
+
+func TestHTTPLongBodyIsCut(t *testing.T) {
+	srv := startsAnswer(t, 1<<20, func(*http.Request) {})
+	run := Run(context.Background(), httpJob(srv.URL))
+	if run.Status != job.StatusSuccess || !strings.HasSuffix(run.Output, "\n...(truncated)") || len(run.Output) > maxOutput+20 {
+		t.Fatalf("want success with the start of the body, got %s, %q, %d bytes", run.Status, run.Error, len(run.Output))
+	}
+}
+
+// The runner does not ask for gzip, so a target that labels its answer
+// wrongly does not turn finished work into a failure.
+func TestHTTPBadGzipIsNotAFailure(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("Accept-Encoding"); got != "" {
+			t.Errorf("Accept-Encoding: %s", got)
+		}
+		w.Header().Set("Content-Encoding", "gzip")
+		io.WriteString(w, "plain text")
+	}))
+	defer srv.Close()
+	if run := Run(context.Background(), httpJob(srv.URL)); run.Status != job.StatusSuccess || !strings.Contains(run.Output, "plain text") {
+		t.Fatalf("got %+v", run)
 	}
 }
 

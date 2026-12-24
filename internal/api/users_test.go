@@ -60,6 +60,22 @@ func TestPasswordHash(t *testing.T) {
 	}
 }
 
+// The dummy hash must cost as much to check as a real one, or the time a
+// login takes tells whether the email exists.
+func TestDummyHashLooksReal(t *testing.T) {
+	h, err := HashPassword("secret password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, dummy := strings.Split(h, "$"), strings.Split(dummyHash, "$")
+	if len(dummy) != 4 || dummy[0] != real[0] || dummy[1] != real[1] || len(dummy[2]) != len(real[2]) || len(dummy[3]) != len(real[3]) {
+		t.Fatalf("dummy hash %q is not like a real one %q", dummyHash, h)
+	}
+	if checkPassword(dummyHash, "") || checkPassword(dummyHash, "not a real password") {
+		t.Fatal("a password matches the dummy hash")
+	}
+}
+
 func TestLoginAndRoles(t *testing.T) {
 	h, _ := usersServer(t)
 	anon := &browser{t: t, h: h}

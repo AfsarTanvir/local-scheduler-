@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"github.com/AfsarTanvir/local-scheduler-/internal/ai"
 	"log/slog"
 	"net"
@@ -28,6 +29,10 @@ import (
 const (
 	shutdownTimeout     = 30 * time.Second
 	httpShutdownTimeout = 5 * time.Second
+	// A second signal cancels the running jobs, but not within this time of
+	// the first: one Ctrl+C can arrive twice, once from the terminal and once
+	// passed on by a process manager.
+	repeatSignalGap = time.Second
 )
 
 func main() {
@@ -139,23 +144,33 @@ func main() {
 	}()
 
 	<-ctx.Done()
-	slog.Info("shutting down")
+	slog.Info("shutting down; a second Ctrl+C or SIGTERM cancels the running jobs")
+	// hurry ends both waits below. The jobs it cancels are still saved as
+	// such, which a plain kill would not do. Until it listens, ctx's handler
+	// swallows the signals.
+	hurry, hurryUp := context.WithCancelCause(context.Background())
+	defer hurryUp(nil)
+	time.AfterFunc(repeatSignalGap, func() {
+		again := make(chan os.Signal, 1)
+		signal.Notify(again, os.Interrupt, syscall.SIGTERM)
+		hurryUp(fmt.Errorf("second signal: %s", <-again))
+	})
 
 	// Stop starting jobs right away, and let the running ones finish while
 	// the API closes. Closing the API first would let new jobs start for as
 	// long as one slow client keeps its connection open.
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	shutdownCtx, cancel := context.WithTimeout(hurry, shutdownTimeout)
 	defer cancel()
 	jobsDone := make(chan error, 1)
 	go func() { jobsDone <- sched.Stop(shutdownCtx) }()
 
 	cancelRequests()
-	httpCtx, cancelHTTP := context.WithTimeout(context.Background(), httpShutdownTimeout)
+	httpCtx, cancelHTTP := context.WithTimeout(hurry, httpShutdownTimeout)
 	defer cancelHTTP()
-	if err := srv.Shutdown(httpCtx); err != nil {
+	if err := srv.Shutdown(httpCtx); err != nil && hurry.Err() == nil {
 		slog.Error("http shutdown failed", "err", err)
 	}
-	if err := <-jobsDone; err != nil {
+	if err := <-jobsDone; err != nil && hurry.Err() == nil {
 		slog.Error("scheduler shutdown failed", "err", err)
 	}
 	slog.Info("stopped")

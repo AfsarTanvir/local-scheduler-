@@ -227,7 +227,7 @@ The full description is in [internal/api/openapi.yaml](internal/api/openapi.yaml
 | `runAt` | one of these two | One-time run, RFC 3339, e.g. `2026-10-04T09:00:00Z` |
 | `timezone` | no | Timezone for `schedule`, e.g. `Asia/Dhaka`. Default `UTC` |
 | `type` | yes | `http` or `shell` |
-| `http` | for `http` | `url`, `method` (default `GET`), `headers`, `body`. Any 2xx response is a success |
+| `http` | for `http` | `url`, `method` (default `GET`), `headers`, `body`. Any 2xx response is a success once its whole body has arrived; if the timeout or a lost connection cuts it off, the run fails |
 | `shell` | for `shell` | `command`. Runs with `sh -c` (Linux/macOS) or `cmd /C` (Windows). Exit code 0 is a success |
 | `timeoutSeconds` | no | Max duration of one run. Default 30, max 3600 |
 | `history` | no | Which runs are kept in the run history: `all` (default), `failures` or `none`. For jobs that run every second. The last run, fail streak and usage are kept anyway |
@@ -258,6 +258,7 @@ curl -X PATCH localhost:8080/jobs/<id> -d '{"retries": 5, "schedule": "0 3 * * *
   A one-time job has only that run, so it waits for the running one (e.g. a "run now") to finish instead.
 - **Missed runs** (paused, machine asleep) turn into one catch-up run, then the normal schedule continues.
 - **Shutdown** (`Ctrl+C` / `docker stop`): no new runs start; running jobs get 30 seconds to finish.
+  A second `Ctrl+C`, at least a second later, cancels them at once: those runs are saved as failed, or tried again after the next start.
   Docker itself kills a container after 10 seconds, so use `docker stop -t 40` (or `stop_grace_period: 40s` in
   Compose) if jobs can run longer than that.
 - **Crash** (`kill -9`, power loss): on the next start, runs that were in progress are marked `failed`

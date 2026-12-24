@@ -37,6 +37,9 @@ var client = &http.Client{
 				return checkAddress(address)
 			},
 		}).DialContext,
+		// Only the first 4 KB is kept, so gzip gains little, and an answer
+		// wrongly labeled as gzip would make finished work look failed.
+		DisableCompression:  true,
 		MaxIdleConnsPerHost: 4,
 		IdleConnTimeout:     90 * time.Second,
 	},
