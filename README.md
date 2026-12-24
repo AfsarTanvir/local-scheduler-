@@ -227,7 +227,7 @@ The full description is in [internal/api/openapi.yaml](internal/api/openapi.yaml
 | `runAt` | one of these two | One-time run, RFC 3339, e.g. `2026-10-04T09:00:00Z` |
 | `timezone` | no | Timezone for `schedule`, e.g. `Asia/Dhaka`. Default `UTC` |
 | `type` | yes | `http` or `shell` |
-| `http` | for `http` | `url`, `method` (default `GET`), `headers`, `body`. Any 2xx response is a success |
+| `http` | for `http` | `url`, `method` (default `GET`), `headers`, `body`. Any 2xx response is a success once its whole body has arrived; if the timeout or a lost connection cuts it off, the run fails |
 | `shell` | for `shell` | `command`. Runs with `sh -c` (Linux/macOS) or `cmd /C` (Windows). Exit code 0 is a success |
 | `timeoutSeconds` | no | Max duration of one run. Default 30, max 3600 |
 | `history` | no | Which runs are kept in the run history: `all` (default), `failures` or `none`. For jobs that run every second. The last run, fail streak and usage are kept anyway |

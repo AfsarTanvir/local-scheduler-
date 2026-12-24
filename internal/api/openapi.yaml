@@ -1023,7 +1023,7 @@ components:
     HTTPTarget:
       type: object
       required: [url]
-      description: Required when type is http. Any 2xx response is a success.
+      description: Required when type is http. Any 2xx response is a success once its whole body has arrived.
       properties:
         url: { type: string, format: uri, example: "http://my-app:5000/backup" }
         method:
