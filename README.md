@@ -180,7 +180,8 @@ print(job["id"], job["nextRunAt"])
 | `GET`, `POST` | `/users` | List / add dashboard users (owner) |
 | `POST` | `/users/{id}/disable`, `/users/{id}/password` | Disable a user (owner); change a password (owner, or your own) |
 | `POST` | `/users/{id}/role` | Make a user `owner` or `viewer` (owner). The last active owner cannot step down or be disabled |
-| `GET` | `/stats?groupBy=app\|job\|hour&from=&to=&app=&job=` | Usage: runs, failures, retries, total and max time. Kept after runs are deleted |
+| `GET` | `/stats?groupBy=app\|job\|hour&from=&to=&app=&job=&sort=&limit=` | Usage: runs, failures, retries, total, average and max time. Kept after runs are deleted. `sort=totalMs\|failures\|runs\|retries\|maxMs\|avgMs` puts the biggest first: `groupBy=job&sort=failures&limit=10` is the 10 jobs that failed most |
+| `GET` | `/status?app=&next=` | Now: runs in progress, runs waiting to retry, job and paused counts, the next jobs due |
 | `GET` | `/runs?status=failed&from=&to=&app=&limit=&before=` | Runs across jobs, newest first. Next page: `before=<last id>` |
 | `GET` | `/audit?from=&to=&app=&limit=&before=` | Changes made through the API (every non-GET request, refused ones too), newest first |
 | `POST` | `/applications` | Create an application (admin) |

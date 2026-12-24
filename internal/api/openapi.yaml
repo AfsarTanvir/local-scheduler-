@@ -239,6 +239,11 @@ paths:
         - { name: job, in: query, schema: { type: string } }
         - $ref: "#/components/parameters/From"
         - $ref: "#/components/parameters/To"
+        - name: sort
+          in: query
+          description: Biggest first by this measure, e.g. groupBy=job&sort=failures&limit=10 for the 10 jobs that failed most.
+          schema: { type: string, enum: [runs, failures, retries, totalMs, maxMs, avgMs] }
+        - { name: limit, in: query, description: Only the first rows (all when left out), schema: { type: integer, minimum: 1, maximum: 500 } }
       responses:
         "200":
           description: Rows
@@ -252,11 +257,45 @@ paths:
                     app: { type: string }
                     hour: { type: string, format: date-time }
                     jobId: { type: string }
+                    jobName: { type: string, description: "With groupBy=job; empty when the job was deleted" }
                     runs: { type: integer }
                     failures: { type: integer }
                     retries: { type: integer }
                     totalMs: { type: integer }
                     maxMs: { type: integer }
+                    avgMs: { type: integer, description: totalMs / runs }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /status:
+    get:
+      operationId: status
+      summary: What is going on now
+      description: Runs in progress, runs waiting to retry, job and paused counts, and the next jobs due. An application key sees its own application only.
+      parameters:
+        - { name: app, in: query, schema: { type: string } }
+        - { name: next, in: query, description: How many upcoming jobs to list, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+      responses:
+        "200":
+          description: Snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  jobs: { type: integer }
+                  paused: { type: integer }
+                  running: { type: array, items: { $ref: "#/components/schemas/NowRun" } }
+                  retrying: { type: array, items: { $ref: "#/components/schemas/NowRun" } }
+                  next:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        jobId: { type: string }
+                        jobName: { type: string }
+                        app: { type: string }
+                        nextRunAt: { type: string, format: date-time }
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
 
@@ -783,6 +822,16 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
 
   schemas:
+    NowRun:
+      type: object
+      properties:
+        runId: { type: integer }
+        jobId: { type: string }
+        jobName: { type: string }
+        app: { type: string }
+        startedAt: { type: string, format: date-time }
+        attempts: { type: integer }
+        retryAt: { type: string, format: date-time, description: Set while waiting to retry }
     User:
       type: object
       properties:

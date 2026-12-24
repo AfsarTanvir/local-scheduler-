@@ -141,3 +141,37 @@ func TestAuditLog(t *testing.T) {
 		t.Error("GET requests logged")
 	}
 }
+
+func TestStatsSortAndStatus(t *testing.T) {
+	send, x, _ := reportServer(t)
+	var rows []struct{ App, JobName string }
+	rec := send("GET", "/stats?groupBy=job&sort=failures&limit=1", "admin", "")
+	json.Unmarshal(rec.Body.Bytes(), &rows)
+	if rec.Code != 200 || len(rows) != 1 || rows[0].JobName != "j" {
+		t.Fatalf("top job: %d %s", rec.Code, rec.Body)
+	}
+	for _, q := range []string{"sort=name", "limit=0", "limit=501"} {
+		if rec := send("GET", "/stats?"+q, "admin", ""); rec.Code != 400 {
+			t.Errorf("%s: %d", q, rec.Code)
+		}
+	}
+	var snap store.Snapshot
+	rec = send("GET", "/status", x, "")
+	json.Unmarshal(rec.Body.Bytes(), &snap)
+	if rec.Code != 200 || snap.Jobs != 1 || len(snap.Next) != 1 || snap.Next[0].App != "x" {
+		t.Fatalf("app status: %d %s", rec.Code, rec.Body)
+	}
+	json.Unmarshal(send("GET", "/status", "admin", "").Body.Bytes(), &snap)
+	if snap.Jobs != 2 {
+		t.Fatalf("admin status: %+v", snap)
+	}
+	if rec := send("GET", "/status?app=y", x, ""); rec.Code != 403 {
+		t.Fatalf("other app: %d", rec.Code)
+	}
+	if rec := send("GET", "/status?next=0", "admin", ""); rec.Code != 400 {
+		t.Fatalf("next=0: %d", rec.Code)
+	}
+	if rec := send("GET", "/status", "", ""); rec.Code != 401 {
+		t.Fatalf("no key: %d", rec.Code)
+	}
+}
