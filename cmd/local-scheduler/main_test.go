@@ -25,6 +25,10 @@ import (
 // start the real main(), signal it and watch it exit.
 const runMainEnv = "LOCAL_SCHEDULER_TEST_RUN_MAIN"
 
+// wait is for things that should happen right away; long, because a race
+// build on a busy machine can take many seconds just to start.
+const wait = 60 * time.Second
+
 func TestMain(m *testing.M) {
 	if os.Getenv(runMainEnv) == "1" {
 		main()
@@ -40,10 +44,6 @@ func TestShutdownWithPendingAssistantAnswer(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("needs SIGTERM")
 	}
-	// For things that should happen right away; long, because a race build on
-	// a busy machine takes many seconds just to start.
-	const wait = 60 * time.Second
-	client := &http.Client{Timeout: wait}
 
 	// The AI provider never answers; it reports when its caller gives up.
 	asked, gaveUp := make(chan struct{}, 1), make(chan struct{}, 1)
@@ -80,72 +80,17 @@ func TestShutdownWithPendingAssistantAnswer(t *testing.T) {
 	defer target.Close()
 	defer close(testOver) // runs before the servers close, which wait for their handlers
 
-	addr := freeAddr(t)
-	dbPath := filepath.Join(t.TempDir(), "scheduler.db")
-	var log bytes.Buffer
-	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), runMainEnv+"=1", "LISTEN_ADDR="+addr, "DB_PATH="+dbPath, "API_KEY=", "LOCAL_DEV=",
-		"BLOCK_PRIVATE_TARGETS=", "ALLOWED_TARGET_HOSTS=", "ADMIN_EMAIL=",
-		"RATE_LIMIT_PER_MINUTE=", "RUNS_KEEP_DAYS=", "STATS_KEEP_DAYS=",
-		"AI_PROVIDER=gemini", "AI_API_KEY=fake", "AI_MODEL=fake", "AI_BASE_URL="+provider.URL, "AI_REQUESTS_PER_MINUTE=")
-	cmd.Stdout, cmd.Stderr = &log, &log
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	exited := make(chan struct{})
-	var exitErr error
-	go func() { exitErr = cmd.Wait(); close(exited) }()
-	defer func() {
-		cmd.Process.Kill()
-		<-exited // the log is safe to read only now
-		if t.Failed() {
-			t.Logf("scheduler log:\n%s", log.String())
-		}
-	}()
-	waitFor := func(what string, c <-chan struct{}) {
-		t.Helper()
-		select {
-		case <-c:
-		case <-exited:
-			t.Fatalf("the scheduler exited before: %s", what)
-		case <-time.After(wait):
-			t.Fatalf("not within %s: %s", wait, what)
-		}
-	}
-
-	base := "http://" + addr
-	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
-		if res, err := client.Get(base + "/health"); err == nil {
-			res.Body.Close()
-			if res.StatusCode == http.StatusOK {
-				break
-			}
-		}
-		select {
-		case <-exited:
-			t.Fatal("the scheduler exited at the start")
-		default:
-		}
-		if time.Since(start) > wait {
-			t.Fatal("the scheduler did not start")
-		}
-	}
-	create := func(name, schedule string) string {
-		t.Helper()
-		var j job.Job
-		post(t, client, base+"/jobs", fmt.Sprintf(`{"name":%q,"schedule":%q,"type":"http","http":{"url":"%s/%s"},"retries":0,"timeoutSeconds":300}`,
-			name, schedule, target.URL, name), http.StatusCreated, &j)
-		return j.ID
-	}
+	p := startScheduler(t, "AI_PROVIDER=gemini", "AI_API_KEY=fake", "AI_MODEL=fake", "AI_BASE_URL="+provider.URL, "AI_REQUESTS_PER_MINUTE=")
+	create := func(name, schedule string) string { return p.createJob(t, name, schedule, target.URL) }
 
 	often := create("often", "@every 1s")
 	slow := create("slow", "0 0 1 1 *")
-	post(t, client, base+"/jobs/"+slow+"/run", "", http.StatusAccepted, nil)
-	waitFor("the slow job starts", slowStarted)
-	waitFor("the repeating job runs", oftenRan)
+	p.post(t, "/jobs/"+slow+"/run", "", http.StatusAccepted, nil)
+	p.waitFor(t, "the slow job starts", slowStarted)
+	p.waitFor(t, "the repeating job runs", oftenRan)
 	answer := make(chan string, 1)
 	go func() {
-		res, err := client.Post(base+"/assistant", "application/json", strings.NewReader(`{"messages":[{"role":"user","text":"q"}]}`))
+		res, err := p.client.Post(p.base+"/assistant", "application/json", strings.NewReader(`{"messages":[{"role":"user","text":"q"}]}`))
 		if err != nil {
 			answer <- err.Error()
 			return
@@ -154,10 +99,10 @@ func TestShutdownWithPendingAssistantAnswer(t *testing.T) {
 		b, _ := io.ReadAll(res.Body)
 		answer <- fmt.Sprintf("%d %s", res.StatusCode, b)
 	}()
-	waitFor("the assistant asks the provider", asked)
+	p.waitFor(t, "the assistant asks the provider", asked)
 	// A connection with no request on it, like the spare one a browser
 	// opens, makes the API take its whole 5 seconds to close.
-	idle, err := net.Dial("tcp", addr)
+	idle, err := net.Dial("tcp", p.addr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,17 +110,17 @@ func TestShutdownWithPendingAssistantAnswer(t *testing.T) {
 	// Connections are accepted in order: an answer on a newer one means the
 	// server knows about the idle one.
 	fresh := &http.Client{Timeout: wait, Transport: &http.Transport{DisableKeepAlives: true}}
-	res, err := fresh.Get(base + "/health")
+	res, err := fresh.Get(p.base + "/health")
 	if err != nil {
 		t.Fatal(err)
 	}
 	res.Body.Close()
 
 	signaled := time.Now()
-	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+	if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	waitFor("the pending assistant answer is given up", gaveUp)
+	p.waitFor(t, "the pending assistant answer is given up", gaveUp)
 	stopped := time.Now()
 	if took := stopped.Sub(signaled); took > httpShutdownTimeout-time.Second {
 		t.Errorf("the pending answer was given up only after %s", took)
@@ -187,22 +132,22 @@ func TestShutdownWithPendingAssistantAnswer(t *testing.T) {
 	// Long enough for the job that runs every second to start again, while
 	// the API is still closing.
 	select {
-	case <-exited:
+	case <-p.exited:
 		t.Fatal("the scheduler exited without waiting for the running job")
 	case <-time.After(4 * time.Second):
 	}
 
 	close(finishSlow)
 	select {
-	case <-exited:
+	case <-p.exited:
 	case <-time.After(wait):
 		t.Fatalf("still running %s after the last job finished", wait)
 	}
-	if exitErr != nil {
-		t.Errorf("exit: %v", exitErr)
+	if p.exitErr != nil {
+		t.Errorf("exit: %v", p.exitErr)
 	}
 
-	st, err := store.Open(dbPath)
+	st, err := store.Open(p.dbPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,6 +170,168 @@ func TestShutdownWithPendingAssistantAnswer(t *testing.T) {
 	}
 }
 
+// A second signal means "do not wait": the running job is canceled at once,
+// not after its 30 seconds, and its state is still saved. A repeat right
+// after the first is taken for the same Ctrl+C.
+func TestSecondSignalCancelsRunningJobs(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs SIGTERM")
+	}
+	started, testOver := make(chan struct{}, 1), make(chan struct{})
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		select {
+		case <-r.Context().Done():
+		case <-testOver:
+		}
+	}))
+	defer target.Close()
+	defer close(testOver)
+
+	p := startScheduler(t)
+	id := p.createJob(t, "slow", "0 0 1 1 *", target.URL)
+	p.post(t, "/jobs/"+id+"/run", "", http.StatusAccepted, nil)
+	p.waitFor(t, "the job starts", started)
+
+	first := time.Now()
+	if err := p.cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	// Once the API refuses connections, the first signal has been handled.
+	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
+		c, err := net.Dial("tcp", p.addr)
+		if err != nil {
+			break
+		}
+		c.Close()
+		if time.Since(start) > wait {
+			t.Fatal("the API still accepts connections after the first signal")
+		}
+	}
+	// The same Ctrl+C again, passed on by a process manager. On a machine too
+	// slow to send it in time it would rightly count as a second signal.
+	if time.Since(first) < repeatSignalGap/2 {
+		if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		t.Log("too slow to check a repeated signal")
+	}
+	select {
+	case <-p.exited:
+		t.Fatal("the first signal did not wait for the running job")
+	case <-time.After(2 * repeatSignalGap):
+	}
+
+	second := time.Now()
+	if err := p.cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	p.waitFor(t, "the scheduler exits", p.exited)
+	if took := time.Since(second); took > shutdownTimeout/2 {
+		t.Errorf("the second signal took %s to stop the scheduler", took)
+	}
+	if p.exitErr != nil {
+		t.Errorf("exit: %v", p.exitErr)
+	}
+
+	st, err := store.Open(p.dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if runs, err := st.Runs(id, 10); err != nil || len(runs) != 1 || runs[0].Status != job.StatusFailed || !strings.Contains(runs[0].Error, "shutting down") {
+		t.Errorf("the canceled run should be saved: %+v, %v", runs, err)
+	}
+	if j, err := st.Get(id); err != nil || j.Running || j.NextRunAt == nil {
+		t.Errorf("the job should be free for its next run: %+v, %v", j, err)
+	}
+}
+
+// process is a scheduler running in a child process.
+type process struct {
+	cmd     *exec.Cmd
+	addr    string
+	base    string // http://addr
+	dbPath  string
+	client  *http.Client
+	exited  chan struct{}
+	exitErr error // set once exited is closed
+}
+
+// startScheduler runs main() in a child process with a new database and the
+// given extra environment, and waits until its API answers.
+func startScheduler(t *testing.T, env ...string) *process {
+	t.Helper()
+	addr := freeAddr(t)
+	p := &process{cmd: exec.Command(os.Args[0]), addr: addr, base: "http://" + addr,
+		dbPath: filepath.Join(t.TempDir(), "scheduler.db"), client: &http.Client{Timeout: wait}, exited: make(chan struct{})}
+	// Empty values: settings in the developer's shell must not reach it.
+	p.cmd.Env = append(os.Environ(), runMainEnv+"=1", "LISTEN_ADDR="+addr, "DB_PATH="+p.dbPath, "API_KEY=", "LOCAL_DEV=",
+		"BLOCK_PRIVATE_TARGETS=", "ALLOWED_TARGET_HOSTS=", "ADMIN_EMAIL=", "AI_PROVIDER=",
+		"RATE_LIMIT_PER_MINUTE=", "RUNS_KEEP_DAYS=", "STATS_KEEP_DAYS=")
+	p.cmd.Env = append(p.cmd.Env, env...)
+	var log bytes.Buffer
+	p.cmd.Stdout, p.cmd.Stderr = &log, &log
+	if err := p.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { p.exitErr = p.cmd.Wait(); close(p.exited) }()
+	t.Cleanup(func() {
+		p.cmd.Process.Kill()
+		<-p.exited // the log is safe to read only now
+		if t.Failed() {
+			t.Logf("scheduler log:\n%s", log.String())
+		}
+	})
+	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
+		if res, err := p.client.Get(p.base + "/health"); err == nil {
+			res.Body.Close()
+			if res.StatusCode == http.StatusOK {
+				return p
+			}
+		}
+		select {
+		case <-p.exited:
+			t.Fatal("the scheduler exited at the start")
+		default:
+		}
+		if time.Since(start) > wait {
+			t.Fatal("the scheduler did not start")
+		}
+	}
+}
+
+// waitFor fails the test if c does not fire, or the scheduler exits first.
+func (p *process) waitFor(t *testing.T, what string, c <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-c:
+		return
+	default:
+	}
+	exited := p.exited
+	if c == exited {
+		exited = nil
+	}
+	select {
+	case <-c:
+	case <-exited:
+		t.Fatalf("the scheduler exited before: %s", what)
+	case <-time.After(wait):
+		t.Fatalf("not within %s: %s", wait, what)
+	}
+}
+
+// createJob adds an http job that calls target/<name>, without retries.
+func (p *process) createJob(t *testing.T, name, schedule, target string) string {
+	t.Helper()
+	var j job.Job
+	p.post(t, "/jobs", fmt.Sprintf(`{"name":%q,"schedule":%q,"type":"http","http":{"url":"%s/%s"},"retries":0,"timeoutSeconds":300}`,
+		name, schedule, target, name), http.StatusCreated, &j)
+	return j.ID
+}
+
 // freeAddr returns a loopback address nothing listens on.
 func freeAddr(t *testing.T) string {
 	t.Helper()
@@ -237,15 +344,15 @@ func freeAddr(t *testing.T) string {
 }
 
 // post sends JSON, checks the status and decodes the answer into out.
-func post(t *testing.T, client *http.Client, url, body string, want int, out any) {
+func (p *process) post(t *testing.T, path, body string, want int, out any) {
 	t.Helper()
-	res, err := client.Post(url, "application/json", strings.NewReader(body))
+	res, err := p.client.Post(p.base+path, "application/json", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != want {
-		t.Fatalf("POST %s: %s", url, res.Status)
+		t.Fatalf("POST %s: %s", path, res.Status)
 	}
 	if out != nil {
 		if err := json.NewDecoder(res.Body).Decode(out); err != nil {
