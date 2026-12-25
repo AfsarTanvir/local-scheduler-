@@ -72,6 +72,18 @@ var localDevRoutes = map[string]bool{
 	"DELETE /schedules/{name}": true,
 }
 
+// viewerRoutes are the only changes a viewer may send: they concern the
+// viewer's own login, password and AI key, or, for the assistant, only read.
+// setPassword checks itself that it is the viewer's own.
+var viewerRoutes = map[string]bool{
+	"POST /logout":              true,
+	"POST /assistant":           true,
+	"PUT /me/ai-key":            true,
+	"DELETE /me/ai-key":         true,
+	"POST /me/ai-key/test":      true,
+	"POST /users/{id}/password": true,
+}
+
 // requireKey finds out who is calling and lets the request through if it may.
 //
 // With "Authorization: Bearer <key>" the key must be the admin key or a
@@ -115,10 +127,8 @@ func (s *Server) requireKey(next http.HandlerFunc) http.HandlerFunc {
 				writeError(w, http.StatusForbidden, "csrf", "send the header "+csrfHeader+" with changes made with a session cookie")
 				return
 			}
-			// Asking the assistant only reads, so viewers may ask too, with
-			// an AI key of their own.
-			if c.viewer && r.URL.Path != "/logout" && r.URL.Path != "/assistant" && r.URL.Path != "/me/ai-key" &&
-				r.URL.Path != "/me/ai-key/test" && !strings.HasSuffix(r.URL.Path, "/password") {
+			// By route, not by path: a path holds names that users choose.
+			if c.viewer && !viewerRoutes[r.Pattern] {
 				writeError(w, http.StatusForbidden, "forbidden", "viewers can only look")
 				return
 			}

@@ -123,6 +123,11 @@ func TestLoginAndRoles(t *testing.T) {
 		{"GET", "/applications/x/signing-secret", ""},
 		{"GET", "/me/signing-secret", ""},
 		{"POST", "/users/1/password", `{"password":"take over the owner"}`},
+		// Names that look like a route viewers may use.
+		{"PUT", "/codes/password", validJob},
+		{"DELETE", "/codes/password", ""},
+		{"DELETE", "/schedules/password", ""},
+		{"DELETE", "/applications/password", ""},
 	} {
 		if rec := viewer.send(r.method, r.path, r.body, true); rec.Code != http.StatusForbidden {
 			t.Errorf("viewer %s %s: %d", r.method, r.path, rec.Code)
