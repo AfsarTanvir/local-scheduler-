@@ -125,6 +125,21 @@ check('Overview has a Running now tile', await until(`document.body.innerText.in
 check('Next to run lists the new job', await until(`[...document.querySelectorAll('h2')].find((h) => h.textContent === 'Next to run')?.parentElement.innerText.includes('UI check: weekday reminder')`))
 await js(`(() => { const el = document.querySelector('select[aria-label="Range"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, '7d'); el.dispatchEvent(new Event('change', { bubbles: true })); return true })()`)
 check('range select relabels the tiles', await until(`document.body.innerText.includes('Runs, last 7 days')`))
+// While another range loads, the numbers on the page keep the name of theirs;
+// a failed load leaves the range select and Refresh in place.
+const pickRange = (v) => js(`(() => { const el = document.querySelector('select[aria-label="Range"]'); Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(el, '${v}'); el.dispatchEvent(new Event('change', { bubbles: true })); return true })()`)
+await js(`(() => { window.realFetch = window.fetch; const gate = new Promise((r) => { window.openGate = r }); window.fetch = (...a) => gate.then(() => realFetch(...a)); return true })()`)
+await pickRange('30d')
+check('a loading Overview is marked busy', await until(`document.querySelector('.report')?.getAttribute('aria-busy') === 'true'`))
+check('numbers keep their range name while loading', await js(`document.body.innerText.includes('Runs, last 7 days') && !document.body.innerText.includes('Runs, last 30 days')`))
+await js(`openGate(); true`)
+check('the new range is named once loaded', await until(`document.body.innerText.includes('Runs, last 30 days') && document.querySelector('.report').getAttribute('aria-busy') === 'false'`))
+await js(`window.fetch = () => Promise.reject(new Error('network down')); true`)
+await pickRange('24h')
+check('a failed load shows the error, range and Refresh', await until(`!!document.querySelector('.error') && !!document.querySelector('select[aria-label="Range"]') && [...document.querySelectorAll('button')].some((b) => b.textContent === 'Refresh')`))
+await js(`window.fetch = window.realFetch; true`)
+await clickText('Refresh')
+check('Refresh recovers from a failed load', await until(`!document.querySelector('.error') && document.body.innerText.includes('Runs, last 24 h')`))
 check('Top jobs table has a sort select', await js(`!!document.querySelector('select[aria-label="Top jobs by"]')`))
 await shot('overview')
 

@@ -91,7 +91,6 @@ const topSorts = { totalMs: 'Most time', failures: 'Most failures', runs: 'Most 
 export function Overview() {
   const [range, setRange] = useState('24h')
   const [sort, setSort] = useState('totalMs')
-  const label = ranges[range][0]
   // The window is worked out on each load, so Refresh moves it to now.
   const stats = useLoad(() => {
     const since = new Date(Date.now() - 23 * 3600e3) // 24 hours, the current one last
@@ -100,14 +99,35 @@ export function Overview() {
     const from = iso(since)
     const rangeFrom = iso(new Date(since.getTime() - (ranges[range][1] - 24) * 3600e3))
     return Promise.all([
-      since,
+      since, ranges[range][0],
       get('/stats' + query({ groupBy: 'hour', from })), get('/stats' + query({ from: rangeFrom })), get('/jobs'),
       get('/status'), get('/stats' + query({ groupBy: 'job', from: rangeFrom, sort, limit: 10 })),
     ])
   }, [range, sort])
-  if (stats.error) return <Problem error={stats.error} />
-  if (!stats.data) return <div className="muted">Loading…</div>
-  const [since, hourly, perApp, jobs, now, top] = stats.data
+  return (
+    <>
+      <h1>Overview</h1>
+      <div className="filters">
+        <label>Range <select aria-label="Range" value={range} onChange={(e) => setRange(e.target.value)}>
+          {Object.entries(ranges).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}
+        </select></label>
+        <button onClick={stats.reload}>Refresh</button>
+      </div>
+      <Problem error={stats.error} />
+      {stats.loading && !stats.data && <div className="muted">Loading…</div>}
+      {stats.data && (
+        <div className="report" aria-busy={stats.loading}>
+          <OverviewReport data={stats.data} sort={sort} onSort={setSort} />
+        </div>
+      )}
+    </>
+  )
+}
+
+// OverviewReport shows one load of the Overview. The range's name comes with
+// the data: while another range loads, the old numbers keep their old name.
+function OverviewReport({ data, sort, onSort }) {
+  const [since, label, hourly, perApp, jobs, now, top] = data
 
   const hours = []
   for (let i = 0; i < 24; i++) {
@@ -124,13 +144,6 @@ export function Overview() {
 
   return (
     <>
-      <h1>Overview</h1>
-      <div className="filters">
-        <label>Range <select aria-label="Range" value={range} onChange={(e) => setRange(e.target.value)}>
-          {Object.entries(ranges).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}
-        </select></label>
-        <button onClick={stats.reload}>Refresh</button>
-      </div>
       <div className="tiles">
         <Tile label="Jobs" value={now.jobs} sub={`${now.paused} paused`} />
         <Tile label="Running now" value={now.runningCount} sub={`${now.retryingCount} waiting to retry`} />
@@ -159,7 +172,7 @@ export function Overview() {
           </table>
         </section>
         <section className="card">
-          <h2>Top jobs, {label} <select aria-label="Top jobs by" value={sort} onChange={(e) => setSort(e.target.value)}>
+          <h2>Top jobs, {label} <select aria-label="Top jobs by" value={sort} onChange={(e) => onSort(e.target.value)}>
             {Object.entries(topSorts).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select></h2>
           <table>
