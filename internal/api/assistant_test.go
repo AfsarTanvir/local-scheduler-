@@ -74,7 +74,7 @@ func assistantServerStore(t *testing.T, p ai.Provider) (send func(method, path, 
 	t.Helper()
 	st = openStore(t)
 	srv := New(st, scheduler.New(st, fakeRun), false, "admin")
-	srv.AI = p
+	srv.AI, srv.ShareAI = p, true
 	h := srv.Handler()
 	send = func(method, path, key, body string) *httptest.ResponseRecorder {
 		t.Helper()
@@ -624,7 +624,7 @@ func TestAuditMarksAssistant(t *testing.T) {
 	p := &scripted{steps: []func(ai.Request) (ai.Message, error){call("propose_create_app", map[string]any{"name": "via"}), answer("ok")}}
 	st := openStore(t)
 	srv := New(st, scheduler.New(st, fakeRun), false, "admin")
-	srv.AI = p
+	srv.AI, srv.ShareAI = p, true
 	h := srv.Handler()
 	do := func(method, path, body string, hdr map[string]string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))

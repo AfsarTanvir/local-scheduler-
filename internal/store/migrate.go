@@ -191,6 +191,16 @@ var migrations = []string{
 		expires_at INTEGER NOT NULL
 	) WITHOUT ROWID;
 	CREATE INDEX sessions_user ON sessions (user_id);`,
+
+	// 11: users' own AI provider keys, encrypted (see internal/keybox)
+	`CREATE TABLE user_ai_keys (
+		user_id    INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+		provider   TEXT NOT NULL,
+		model      TEXT NOT NULL,
+		sealed_key BLOB NOT NULL,
+		last4      TEXT NOT NULL,    -- shown to the user, to recognize the key
+		updated_at INTEGER NOT NULL
+	);`,
 }
 
 // ms returns SQL that converts a time stored as text by migrations 1 and 2

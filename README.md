@@ -182,7 +182,9 @@ print(job["id"], job["nextRunAt"])
 | `POST` | `/users/{id}/role` | Make a user `owner` or `viewer` (owner). The last active owner cannot step down or be disabled |
 | `GET` | `/stats?groupBy=app\|job\|hour&from=&to=&app=&job=&sort=&limit=` | Usage: runs, failures, retries, total, average and max time. Kept after runs are deleted. `sort=totalMs\|failures\|runs\|retries\|maxMs\|avgMs` puts the biggest first: `groupBy=job&sort=failures&limit=10` is the 10 jobs that failed most |
 | `GET` | `/status?app=&next=` | Now: runs in progress, runs waiting to retry, job and paused counts, the next jobs due |
-| `POST` | `/assistant` | Ask the AI assistant (read-only) about usage and state: `{"messages":[{"role":"user","text":"Which job failed most this week?"}]}`. Off unless `AI_PROVIDER` is set; see below |
+| `POST` | `/assistant` | Ask the AI assistant (read-only) about usage and state: `{"messages":[{"role":"user","text":"Which job failed most this week?"}]}`. Off unless `AI_PROVIDER` or `AI_KEYS_SECRET` is set; see below |
+| `GET` `PUT` `DELETE` | `/me/ai-key` | A dashboard user's own AI key: see which one is saved, save `{"provider":"gemini","model":"...","key":"..."}`, delete it. The key itself is never returned |
+| `POST` | `/me/ai-key/test` | Send the provider one short request with the saved key |
 | `DELETE` | `/runs?app=&job=&status=success\|failed&before=` | Clear finished runs from the history (`all=true` for all). Runs in progress and usage counts are kept. Returns `{"deleted": n}` |
 | `GET` | `/runs?status=failed&from=&to=&app=&limit=&before=` | Runs across jobs, newest first. Next page: `before=<last id>` |
 | `GET` | `/audit?from=&to=&app=&limit=&before=` | Changes made through the API (every non-GET request, refused ones too), newest first |
@@ -397,8 +399,25 @@ The dashboard can answer questions such as "which application used the most time
 "which 5 jobs failed most?" or "what is running now?". It is off unless you turn it on:
 
 ```sh
+# each dashboard user saves their own key on the Assistant page
+openssl rand -hex 32          # once: keep the result with your other secrets
+AI_KEYS_SECRET=<that result> ./local-scheduler      # the same one at every start
+
+# or one key for the server
 AI_PROVIDER=gemini AI_API_KEY=<key from Google AI Studio> AI_MODEL=<model id> ./local-scheduler
 ```
+
+- **Whose key is used.** A user's own key answers only that user's questions; owners and viewers can
+  both save one. The server's key (`AI_API_KEY`) answers for the admin key and keyless local use. Users
+  without a key of their own, and application keys, may use it only with `AI_SHARE_KEY=true`. If a
+  user's own key fails, the server's is not used instead.
+- **How users' keys are kept.** Encrypted in the database (AES-256-GCM) with a key made from
+  `AI_KEYS_SECRET`. After saving, only the last 4 characters are shown, to that user alone. Disabling a
+  user deletes theirs, and so does someone else setting their password, who could otherwise log in
+  and use it. Keep the secret outside the database and its backups: whoever has both can read
+  the keys, and so can whoever controls the running server. If the secret is lost or changed, users
+  have to enter their keys again. It cannot be combined with `ALLOW_SHELL_JOBS=true`, as shell jobs
+  could read the secret. Use HTTPS, or a key can be read on the network while it is sent.
 
 - **What leaves the server.** The model only sees the question and what its tools return: names
   of applications and jobs, schedules, times and counts. It never sees target URLs, headers,
@@ -413,9 +432,9 @@ AI_PROVIDER=gemini AI_API_KEY=<key from Google AI Studio> AI_MODEL=<model id> ./
   `ai:<you>` (only for that proposal's own request, once, within 15 minutes). Passwords are typed on the page and new keys shown there; neither reaches the model,
   and the model is never given a list of users' emails. Viewers may ask, not change.
 - **Quotas.** One question takes two or more requests. Free tiers are small (Gemini: as few as
-  5 requests a minute and 20 a day for some models). `AI_REQUESTS_PER_MINUTE` (default 5) keeps the
-  server under the per-minute limit. One question per 5 requests a minute is answered at a
-  time (one at the default); a question asked meanwhile is refused at once, before it uses any
+  5 requests a minute and 20 a day for some models). `AI_REQUESTS_PER_MINUTE` (default 5) keeps each
+  key under the per-minute limit. One question per 5 requests a minute is answered at a
+  time with one key (one at the default); a question asked meanwhile is refused at once, before it uses any
   quota. Each person may ask 3 a minute. When the daily quota is used up the assistant says so.
 - Model ids change often, so `AI_MODEL` has no default.
 
@@ -438,8 +457,10 @@ AI_PROVIDER=gemini AI_API_KEY=<key from Google AI Studio> AI_MODEL=<model id> ./
 | `AI_PROVIDER` | (none) | `gemini` turns the dashboard's assistant on. Off when empty |
 | `AI_API_KEY` | (none) | The provider's key (for Gemini, from Google AI Studio). Never logged |
 | `AI_MODEL` | (none) | The model id, e.g. one from Google AI Studio's model list. Required with `AI_PROVIDER`, as model names change often |
-| `AI_REQUESTS_PER_MINUTE` | `5` | Requests to the provider a minute, from all users together (one question takes 2 or more). Over it, a question waits its turn. Gemini's free tier allows 5 for some models; `0` means no limit, and 1 is refused (a question could not finish) |
-| `AI_BASE_URL` | (provider's own) | Another address for the provider's API, e.g. a proxy, or a fake one in tests. Must be https, except to this machine, as the key goes with every request |
+| `AI_SHARE_KEY` | `false` | `true`: dashboard users without a key of their own, and application keys, may use the server's `AI_API_KEY` |
+| `AI_KEYS_SECRET` | (none) | Lets dashboard users save their own AI key, encrypted with this secret. At least 32 random characters (`openssl rand -hex 32`). Changing it makes saved keys unreadable. Not allowed together with `ALLOW_SHELL_JOBS=true` |
+| `AI_REQUESTS_PER_MINUTE` | `5` | Requests to the provider a minute with one key (one question takes 2 or more). Over it, a question waits its turn. Gemini's free tier allows 5 for some models; `0` means no limit, and 1 is refused (a question could not finish) |
+| `AI_BASE_URL` | (provider's own) | Another address for the provider's API, e.g. a proxy, or a fake one in tests. Users' own keys go there too. Must be https, except to this machine, as the key goes with every request |
 | `ALLOW_SHELL_JOBS` | `false` | Set to `true` to allow shell jobs. They run commands on this machine, so only enable this when the API is not reachable by others |
 
 ## Project structure
@@ -448,6 +469,7 @@ AI_PROVIDER=gemini AI_API_KEY=<key from Google AI Studio> AI_MODEL=<model id> ./
 cmd/local-scheduler/   main.go: reads config, wires everything, handles shutdown
 internal/job/          what a job is: model, validation, next-run calculation
 internal/store/        SQLite storage: jobs, run history, migrations, crash recovery
+internal/keybox/       encrypts the AI keys users save
 internal/scheduler/    the loop that starts due jobs
 internal/runner/       executes one run: HTTP request or shell command
 internal/api/          HTTP handlers, keys, users, audit, and the OpenAPI spec

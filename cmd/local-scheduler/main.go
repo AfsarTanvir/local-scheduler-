@@ -19,6 +19,7 @@ import (
 	_ "time/tzdata" // embed timezone data, so job timezones work on Windows and in small images
 
 	"github.com/AfsarTanvir/local-scheduler-/internal/api"
+	"github.com/AfsarTanvir/local-scheduler-/internal/keybox"
 	"github.com/AfsarTanvir/local-scheduler-/internal/runner"
 	"github.com/AfsarTanvir/local-scheduler-/internal/scheduler"
 	"github.com/AfsarTanvir/local-scheduler-/internal/store"
@@ -89,18 +90,44 @@ func main() {
 		slog.Error("AI assistant settings", "err", err)
 		os.Exit(1)
 	}
+	// Requests to the provider a minute, per key: from all who use the
+	// server's key together, and for each user's own key. Gemini's free tier
+	// allows 5 for some models.
+	perMinute := getenvIntOrZero("AI_REQUESTS_PER_MINUTE", 5)
+	if perMinute == 1 {
+		// A question takes 2 or 3 requests: at 1 a minute it can't
+		// finish in the 2 minutes it has.
+		slog.Error("AI_REQUESTS_PER_MINUTE must be 0 (no limit) or 2 or more")
+		os.Exit(1)
+	}
 	if assistant != nil {
-		// Requests to the provider a minute, from all users together.
-		// Gemini's free tier allows 5 for some models.
-		perMinute := getenvIntOrZero("AI_REQUESTS_PER_MINUTE", 5)
-		if perMinute == 1 {
-			// A question takes 2 or 3 requests: at 1 a minute it can't
-			// finish in the 2 minutes it has.
-			slog.Error("AI_REQUESTS_PER_MINUTE must be 0 (no limit) or 2 or more")
+		apiServer.AI = ai.Limited(assistant, perMinute)
+		apiServer.ShareAI = os.Getenv("AI_SHARE_KEY") == "true"
+		slog.Info("AI assistant on: names and numbers from this scheduler are sent to the provider", "provider", assistant.Name(),
+			"model", os.Getenv("AI_MODEL"), "sharedWithUsers", apiServer.ShareAI)
+	}
+	if secret := os.Getenv("AI_KEYS_SECRET"); secret != "" {
+		// A shell job runs as this program's user: it could read the secret
+		// from our environment, and with it everyone's keys.
+		if allowShell {
+			slog.Error("AI_KEYS_SECRET cannot be used with ALLOW_SHELL_JOBS=true: shell jobs could read users' AI keys")
 			os.Exit(1)
 		}
-		apiServer.AI = ai.Limited(assistant, perMinute)
-		slog.Info("AI assistant on: names and numbers from this scheduler are sent to the provider", "provider", assistant.Name(), "model", os.Getenv("AI_MODEL"))
+		box, err := keybox.New(secret)
+		if err != nil {
+			slog.Error("AI_KEYS_SECRET", "err", err)
+			os.Exit(1)
+		}
+		baseURLs := map[string]string{}
+		if base := os.Getenv("AI_BASE_URL"); base != "" {
+			if err := ai.CheckBaseURL(base); err != nil {
+				slog.Error("AI assistant settings", "err", err)
+				os.Exit(1)
+			}
+			baseURLs["gemini"] = base
+		}
+		apiServer.UserAI = api.NewUserAI(box, baseURLs, perMinute)
+		slog.Info("dashboard users can save their own AI key, encrypted")
 	}
 	apiServer.SetRateLimit(rateLimit)
 	apiServer.SecureCookies = os.Getenv("SECURE_COOKIES") == "true"

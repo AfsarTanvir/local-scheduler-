@@ -268,7 +268,7 @@ func startScheduler(t *testing.T, env ...string) *process {
 		dbPath: filepath.Join(t.TempDir(), "scheduler.db"), client: &http.Client{Timeout: wait}, exited: make(chan struct{})}
 	// Empty values: settings in the developer's shell must not reach it.
 	p.cmd.Env = append(os.Environ(), runMainEnv+"=1", "LISTEN_ADDR="+addr, "DB_PATH="+p.dbPath, "API_KEY=", "LOCAL_DEV=",
-		"BLOCK_PRIVATE_TARGETS=", "ALLOWED_TARGET_HOSTS=", "ADMIN_EMAIL=", "AI_PROVIDER=",
+		"BLOCK_PRIVATE_TARGETS=", "ALLOWED_TARGET_HOSTS=", "ADMIN_EMAIL=", "AI_PROVIDER=", "AI_KEYS_SECRET=", "AI_SHARE_KEY=",
 		"RATE_LIMIT_PER_MINUTE=", "RUNS_KEEP_DAYS=", "STATS_KEEP_DAYS=")
 	p.cmd.Env = append(p.cmd.Env, env...)
 	var log bytes.Buffer

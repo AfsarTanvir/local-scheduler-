@@ -48,8 +48,13 @@ type Server struct {
 	// for servers behind a proxy that does TLS.
 	SecureCookies bool
 
-	// AI is the assistant's model provider; nil when the assistant is off.
-	AI ai.Provider
+	// AI is the assistant's model provider with the server's own key; nil
+	// when there is none. Dashboard users and application keys may use it
+	// only with ShareAI.
+	AI      ai.Provider
+	ShareAI bool
+	// UserAI lets dashboard users save their own AI key; nil when off.
+	UserAI *UserAI
 }
 
 // SetRateLimit allows each key (or address, without a key) perMinute
@@ -127,12 +132,17 @@ func (s *Server) Handler() http.Handler {
 
 	// Whoever is calling: lets an app check its key and see its application.
 	mux.HandleFunc("GET /me", s.requireKey(s.me))
+	// A dashboard user's own AI key.
+	mux.HandleFunc("GET /me/ai-key", s.requireKey(s.userOnly(s.getAIKey)))
+	mux.HandleFunc("PUT /me/ai-key", s.requireKey(s.userOnly(s.putAIKey)))
+	mux.HandleFunc("DELETE /me/ai-key", s.requireKey(s.userOnly(s.deleteAIKey)))
+	mux.HandleFunc("POST /me/ai-key/test", s.requireKey(s.userOnly(s.testAIKey)))
 	return mux
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	c := callerOf(r)
-	me := map[string]any{"admin": c.admin, "app": c.app, "assistant": s.AI != nil}
+	me := map[string]any{"admin": c.admin, "app": c.app, "assistant": s.canUseAssistant(c), "aiKeys": s.UserAI != nil && c.userID != 0}
 	if c.user != "" {
 		role := "owner"
 		if c.viewer {

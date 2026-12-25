@@ -115,8 +115,10 @@ func (s *Server) requireKey(next http.HandlerFunc) http.HandlerFunc {
 				writeError(w, http.StatusForbidden, "csrf", "send the header "+csrfHeader+" with changes made with a session cookie")
 				return
 			}
-			// Asking the assistant only reads, so viewers may ask too.
-			if c.viewer && r.URL.Path != "/logout" && r.URL.Path != "/assistant" && !strings.HasSuffix(r.URL.Path, "/password") {
+			// Asking the assistant only reads, so viewers may ask too, with
+			// an AI key of their own.
+			if c.viewer && r.URL.Path != "/logout" && r.URL.Path != "/assistant" && r.URL.Path != "/me/ai-key" &&
+				r.URL.Path != "/me/ai-key/test" && !strings.HasSuffix(r.URL.Path, "/password") {
 				writeError(w, http.StatusForbidden, "forbidden", "viewers can only look")
 				return
 			}
