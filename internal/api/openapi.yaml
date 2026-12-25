@@ -1120,7 +1120,8 @@ components:
       description: |
         Required when type is shell. Runs with `sh -c` (Linux/macOS) or `cmd /C` (Windows).
         A non-zero exit code is a failure. Only allowed when the server runs with
-        ALLOW_SHELL_JOBS=true.
+        ALLOW_SHELL_JOBS=true. The command gets the server's environment without
+        API_KEY, ADMIN_PASSWORD, AI_API_KEY and AI_KEYS_SECRET.
       properties:
         command: { type: string, example: "echo hello" }
 

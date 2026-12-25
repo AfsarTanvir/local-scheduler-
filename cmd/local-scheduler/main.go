@@ -58,6 +58,12 @@ func main() {
 	}
 	if allowShell {
 		slog.Warn("shell jobs are enabled: anyone who can manage jobs can run commands on this machine")
+		// Before any job can run: jobs do not get our secrets, and must not
+		// find them in /proc either.
+		if err := runner.HideProcess(); err != nil {
+			slog.Error("cannot hide the server's secrets from shell jobs", "err", err)
+			os.Exit(1)
+		}
 	}
 
 	st, err := store.Open(dbPath)
@@ -107,8 +113,9 @@ func main() {
 			"model", os.Getenv("AI_MODEL"), "sharedWithUsers", apiServer.ShareAI)
 	}
 	if secret := os.Getenv("AI_KEYS_SECRET"); secret != "" {
-		// A shell job runs as this program's user: it could read the secret
-		// from our environment, and with it everyone's keys.
+		// A shell job runs as this program's user. It does not get the secret
+		// from us, but could read it where we did, such as an .env file, and
+		// with it everyone's keys.
 		if allowShell {
 			slog.Error("AI_KEYS_SECRET cannot be used with ALLOW_SHELL_JOBS=true: shell jobs could read users' AI keys")
 			os.Exit(1)

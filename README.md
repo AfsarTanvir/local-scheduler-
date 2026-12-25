@@ -392,6 +392,10 @@ The scheduler does what anyone who can reach its API tells it to. Keep that in m
 - **Job headers and bodies are stored as plain text** in the database and returned by `GET /jobs`.
   Anyone with API access, or with a copy of the database file, can read tokens you put there.
 - **Shell jobs** (`ALLOW_SHELL_JOBS=true`) let anyone with API access run any command as the scheduler's user.
+  Jobs get the server's environment without `API_KEY`, `ADMIN_PASSWORD`, `AI_API_KEY` and
+  `AI_KEYS_SECRET`; a job that calls this API needs a key in a variable of another name. On Linux they
+  cannot read those from the server's process either, unless it runs as root outside a container. This is not a sandbox: jobs can still read and
+  change every file the scheduler's user can, such as the database or an `.env` file.
 
 ## AI assistant
 
