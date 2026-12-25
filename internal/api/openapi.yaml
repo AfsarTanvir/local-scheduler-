@@ -607,7 +607,7 @@ paths:
               type: object
               required: [provider, model]
               properties:
-                provider: { type: string, enum: [gemini, claude] }
+                provider: { type: string, enum: [gemini, claude, openai] }
                 model: { type: string, description: A model id from the provider's list }
                 key: { type: string, description: "Leave out to keep the saved key (same provider only)" }
       responses:

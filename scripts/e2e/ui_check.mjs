@@ -171,6 +171,7 @@ await shot('assistant-action')
 // Another provider: the old model id is not kept. Nothing is sent to Claude.
 await clickText('Change')
 await until(`!!document.getElementById('ak-key')`)
+check('all providers are offered', await js(`[...document.getElementById('ak-provider').options].map((o) => o.value).join()`) === 'gemini,claude,openai')
 await fill('ak-key', 'typed-for-gemini-0123456789')
 await fill('ak-provider', 'claude')
 check('another provider clears the model and the typed key', await until(`document.getElementById('ak-model').value === '' && document.getElementById('ak-key').value === ''`))

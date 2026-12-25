@@ -29,7 +29,7 @@ const (
 
 // Message is one turn. A model turn has Text and/or Calls; a tool turn has
 // Results. Raw is the provider's own copy of a model turn, sent back as is on
-// the next request (both providers sign the model's thinking and check it).
+// the next request (the providers sign or encrypt the model's thinking and check it).
 type Message struct {
 	Role    Role
 	Text    string
@@ -87,7 +87,7 @@ var (
 )
 
 // Providers are the names New accepts.
-var Providers = []string{"gemini", "claude"}
+var Providers = []string{"gemini", "claude", "openai"}
 
 // Config picks a provider. Provider "" means off.
 type Config struct {
@@ -111,6 +111,8 @@ func New(c Config) (Provider, error) {
 		c.Model = strings.TrimPrefix(c.Model, "models/")
 	case "claude":
 		base, models = "https://api.anthropic.com", "Anthropic's model list"
+	case "openai":
+		base, models = "https://api.openai.com/v1", "OpenAI's model list"
 	default:
 		return nil, fmt.Errorf("unknown AI_PROVIDER %q (supported: %s)", c.Provider, strings.Join(Providers, ", "))
 	}
@@ -131,8 +133,11 @@ func New(c Config) (Provider, error) {
 		c.Timeout = 60 * time.Second
 	}
 	client := &http.Client{Timeout: c.Timeout, CheckRedirect: noRedirect}
-	if name == "claude" {
+	switch name {
+	case "claude":
 		return &Claude{key: c.APIKey, model: c.Model, base: base, client: client}, nil
+	case "openai":
+		return &OpenAI{key: c.APIKey, model: c.Model, base: base, client: client}, nil
 	}
 	return &Gemini{key: c.APIKey, model: c.Model, base: base, client: client}, nil
 }

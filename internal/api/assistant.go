@@ -188,8 +188,18 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request) {
 func writeAIError(w http.ResponseWriter, err error, own bool) {
 	switch {
 	case errors.Is(err, ai.ErrRateLimited), errors.Is(err, ai.ErrBusy):
+		msg := err.Error()
+		if !own {
+			// The provider's text can name the account of whoever runs the
+			// server: it is for the log, not for everyone who may ask.
+			slog.Warn("assistant: AI provider is busy or over its limit", "err", err)
+			msg = ai.ErrBusy.Error()
+			if errors.Is(err, ai.ErrRateLimited) {
+				msg = ai.ErrRateLimited.Error()
+			}
+		}
 		w.Header().Set("Retry-After", "60")
-		writeError(w, http.StatusServiceUnavailable, "assistant_busy", err.Error())
+		writeError(w, http.StatusServiceUnavailable, "assistant_busy", msg)
 	case errors.Is(err, ai.ErrAuth):
 		msg := "the AI provider refused the key; check AI_API_KEY"
 		if own {

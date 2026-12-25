@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -731,5 +732,20 @@ func TestAssistantProposalWithEmptyAnswer(t *testing.T) {
 	defer p.mu.Unlock()
 	if r := p.seen[1].Messages[len(p.seen[1].Messages)-1].Results[0]; !strings.Contains(r.Error, "too long") {
 		t.Fatalf("long label: %+v", r)
+	}
+}
+
+// What the provider says about a limit can name the key owner's account:
+// only for the asker's own key is it passed on.
+func TestSharedKeyLimitHidesProviderText(t *testing.T) {
+	for _, limit := range []error{ai.ErrRateLimited, ai.ErrBusy} {
+		for _, own := range []bool{true, false} {
+			rec := httptest.NewRecorder()
+			writeAIError(rec, fmt.Errorf("%w: account acme", limit), own)
+			body := rec.Body.String()
+			if rec.Code != http.StatusServiceUnavailable || strings.Contains(body, "acme") != own || !strings.Contains(body, limit.Error()) {
+				t.Errorf("own=%v: %d %s", own, rec.Code, body)
+			}
+		}
 	}
 }

@@ -189,8 +189,10 @@ func (s *Server) writeAIKey(w http.ResponseWriter, c caller) {
 func (s *Server) getAIKey(w http.ResponseWriter, r *http.Request) { s.writeAIKey(w, callerOf(r)) }
 
 var (
-	// A model id becomes part of the provider's URL.
+	// A model id becomes part of Gemini's URL.
 	aiModelRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`)
+	// OpenAI's fine-tuned models have colons, and go in the request's body.
+	openaiModelRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$`)
 	// At least 20 characters, so showing the last 4 gives nothing away.
 	aiKeyRE = regexp.MustCompile(`^[!-~]{20,500}$`)
 )
@@ -213,8 +215,12 @@ func (s *Server) putAIKey(w http.ResponseWriter, r *http.Request) {
 		bad("provider must be one of: " + strings.Join(ai.Providers, ", "))
 		return
 	}
-	if !aiModelRE.MatchString(in.Model) {
-		bad("model must be a model id from the provider's list: letters, digits, dots, dashes and underscores")
+	modelRE := aiModelRE
+	if in.Provider == "openai" {
+		modelRE = openaiModelRE
+	}
+	if !modelRE.MatchString(in.Model) {
+		bad("model must be a model id from the provider's list, without spaces or slashes")
 		return
 	}
 	c := callerOf(r)

@@ -349,3 +349,17 @@ func TestEachProviderGetsOnlyItsOwnKeys(t *testing.T) {
 	// The saved Gemini key must not become a Claude key.
 	k.want(k.as("alice", "PUT", "/me/ai-key", `{"provider":"claude","model":"m"}`), http.StatusBadRequest, "invalid_ai_key")
 }
+
+func TestModelIDPerProvider(t *testing.T) {
+	k := newAIKeysServer(t)
+	for body, want := range map[string]int{
+		`{"provider":"openai","model":"ft:base-model:org::id1"`: http.StatusOK,
+		`{"provider":"openai","model":"../x"`:                   http.StatusBadRequest,
+		`{"provider":"gemini","model":"x:y"`:                    http.StatusBadRequest,
+		`{"provider":"claude","model":"x:y"`:                    http.StatusBadRequest,
+	} {
+		if rec := k.as("alice", "PUT", "/me/ai-key", body+`,"key":"`+aliceKey+`"}`); rec.Code != want {
+			t.Errorf("%s: %d, want %d", body, rec.Code, want)
+		}
+	}
+}
