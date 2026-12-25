@@ -443,7 +443,8 @@ Gemini, Claude and ChatGPT (`openai`) are supported. Each user picks the provide
   5 requests a minute and 20 a day for some models). `AI_REQUESTS_PER_MINUTE` (default 5) keeps each
   key under the per-minute limit. One question per 5 requests a minute is answered at a
   time with one key (one at the default); a question asked meanwhile is refused at once, before it uses any
-  quota. Each person may ask 3 a minute. When the daily quota is used up the assistant says so.
+  quota. Each person may ask 3 a minute. When the provider's limit is reached the assistant says so; for the server's
+  own key, the provider's details are only in the server log.
 - Model ids change often, so `AI_MODEL` has no default.
 
 ## Configuration
