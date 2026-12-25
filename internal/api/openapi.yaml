@@ -470,6 +470,7 @@ paths:
       responses:
         "200": { description: Logged in }
         "401": { $ref: "#/components/responses/Error" }
+        "403": { description: "Sent by a browser without the header X-Requested-By (csrf)", $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
 
   /logout:

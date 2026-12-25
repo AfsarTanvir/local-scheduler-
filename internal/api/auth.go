@@ -72,6 +72,28 @@ var localDevRoutes = map[string]bool{
 	"DELETE /schedules/{name}": true,
 }
 
+// viewerRoutes are the only changes a viewer may send: they concern the
+// viewer's own login, password and AI key, or, for the assistant, only read.
+// setPassword checks itself that it is the viewer's own.
+var viewerRoutes = map[string]bool{
+	"POST /logout":              true,
+	"POST /assistant":           true,
+	"PUT /me/ai-key":            true,
+	"DELETE /me/ai-key":         true,
+	"POST /me/ai-key/test":      true,
+	"POST /users/{id}/password": true,
+}
+
+// maybeCrossSite reports whether r is a change that a browser may have sent
+// for another website. Browsers name the sender (Origin, Sec-Fetch-Site);
+// programs do not. Another site cannot add csrfHeader without the server
+// agreeing (CORS), and the dashboard always sends it. Origin is not compared
+// with Host, which a proxy may have rewritten.
+func maybeCrossSite(r *http.Request) bool {
+	return r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get(csrfHeader) == "" &&
+		(r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "")
+}
+
 // requireKey finds out who is calling and lets the request through if it may.
 //
 // With "Authorization: Bearer <key>" the key must be the admin key or a
@@ -107,6 +129,12 @@ func (s *Server) requireKey(next http.HandlerFunc) http.HandlerFunc {
 			tooMany(w, wait)
 			return
 		}
+		// Without a key or a login, any site open in a browser on this
+		// machine could otherwise make changes as the admin.
+		if err == nil && c.keyless && maybeCrossSite(r) {
+			writeError(w, http.StatusForbidden, "csrf", "send the header "+csrfHeader+" with changes made from a browser")
+			return
+		}
 		if err == nil && c.cookie && r.Method != http.MethodGet && r.Method != http.MethodHead {
 			// A cookie is sent by the browser on its own; a custom header is
 			// not, cross-site, without the server agreeing (CORS). So
@@ -115,10 +143,8 @@ func (s *Server) requireKey(next http.HandlerFunc) http.HandlerFunc {
 				writeError(w, http.StatusForbidden, "csrf", "send the header "+csrfHeader+" with changes made with a session cookie")
 				return
 			}
-			// Asking the assistant only reads, so viewers may ask too, with
-			// an AI key of their own.
-			if c.viewer && r.URL.Path != "/logout" && r.URL.Path != "/assistant" && r.URL.Path != "/me/ai-key" &&
-				r.URL.Path != "/me/ai-key/test" && !strings.HasSuffix(r.URL.Path, "/password") {
+			// By route, not by path: a path holds names that users choose.
+			if c.viewer && !viewerRoutes[r.Pattern] {
 				writeError(w, http.StatusForbidden, "forbidden", "viewers can only look")
 				return
 			}
