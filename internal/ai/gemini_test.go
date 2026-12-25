@@ -109,6 +109,7 @@ func TestGeminiErrors(t *testing.T) {
 		{`429 {"error":{"code":429,"message":"quota","status":"RESOURCE_EXHAUSTED"}}`, ErrRateLimited, "quota"},
 		{`403 {"error":{"code":403,"message":"denied","status":"PERMISSION_DENIED"}}`, ErrAuth, "denied"},
 		{`400 {"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT"}}`, ErrAuth, "not valid"},
+		{`400 {"error":{"code":400,"message":"Function calling is not enabled for this model","status":"INVALID_ARGUMENT"}}`, ErrRequest, "not enabled"},
 		{`{"promptFeedback":{"blockReason":"SAFETY"}}`, ErrRefused, "SAFETY"},
 		{`{"candidates":[{"content":{"parts":[]},"finishReason":"SAFETY"}]}`, ErrRefused, "SAFETY"},
 		{`500 oops`, nil, "500"},

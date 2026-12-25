@@ -112,7 +112,7 @@ func TestClaudeErrors(t *testing.T) {
 		{404, apiErr("not_found_error"), ErrModel, "[key]"},
 		{429, apiErr("rate_limit_error"), ErrRateLimited, "[key]"},
 		{529, apiErr("overloaded_error"), ErrBusy, "[key]"},
-		{400, apiErr("invalid_request_error"), nil, "400 about [key]"},
+		{400, apiErr("invalid_request_error"), ErrRequest, "about [key]"},
 		{302, ``, nil, "302"},
 		{500, `oops`, nil, "500"},
 		{200, `not json`, nil, "bad reply"},

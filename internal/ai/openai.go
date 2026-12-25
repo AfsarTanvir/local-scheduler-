@@ -169,6 +169,8 @@ func (o *OpenAI) error(status int, e oError) error {
 		return fmt.Errorf("%w (%s)", ErrModel, msg)
 	case status == http.StatusUnauthorized, status == http.StatusForbidden:
 		return ErrAuth // without the text: it shows part of the key
+	case status == http.StatusBadRequest:
+		return fmt.Errorf("%w: %s", ErrRequest, msg)
 	case status == http.StatusNotFound:
 		return fmt.Errorf("%w (%s)", ErrModel, msg)
 	case status == http.StatusTooManyRequests:

@@ -112,7 +112,7 @@ func TestOpenAIErrors(t *testing.T) {
 		{429, apiErr("x", "billing_not_active"), ErrBilling, ""},
 		{429, apiErr("x", "project_spend_limit_exceeded"), ErrBilling, ""},
 		{503, apiErr("service_unavailable_error", "server_is_overloaded"), ErrBusy, ""},
-		{400, `{"error":{"type":"invalid_request_error","code":null,"message":"bad"}}`, nil, "400 bad"},
+		{400, `{"error":{"type":"invalid_request_error","code":null,"message":"bad"}}`, ErrRequest, "bad"},
 		{302, ``, nil, "302"},
 		{500, `oops`, nil, "500"},
 		{200, `not json`, nil, "bad reply"},

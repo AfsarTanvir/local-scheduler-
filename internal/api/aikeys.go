@@ -268,7 +268,8 @@ func (s *Server) deleteAIKey(w http.ResponseWriter, r *http.Request) {
 }
 
 // testAIKey sends the provider one short request with the caller's saved
-// key. Tests have a limit of their own, so trying a key does not use up
+// key, with the tools and prompt of a real question: a model that cannot
+// take those fails here, not at the first question. Tests have a limit of their own, so trying a key does not use up
 // the questions.
 func (s *Server) testAIKey(w http.ResponseWriter, r *http.Request) {
 	c := callerOf(r)
@@ -286,7 +287,9 @@ func (s *Server) testAIKey(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
-	if _, err := p.Send(ctx, ai.Request{Messages: []ai.Message{{Role: ai.RoleUser, Text: "Reply with the word ok."}}}); err != nil {
+	req := assistantRequest(c, time.UTC)
+	req.Messages = []ai.Message{{Role: ai.RoleUser, Text: "Reply with the word ok."}}
+	if _, err := p.Send(ctx, req); err != nil {
 		writeAIError(w, err, true)
 		return
 	}
