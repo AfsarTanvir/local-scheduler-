@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -131,7 +132,7 @@ func main() {
 				slog.Error("AI assistant settings", "err", err)
 				os.Exit(1)
 			}
-			baseURLs["gemini"] = base
+			baseURLs[baseURLProvider(os.Getenv("AI_PROVIDER"))] = base
 		}
 		apiServer.UserAI = api.NewUserAI(box, baseURLs, perMinute)
 		slog.Info("dashboard users can save their own AI key, encrypted")
@@ -273,6 +274,15 @@ func isLoopback(addr string) bool {
 	}
 	ip := net.ParseIP(host)
 	return ip != nil && ip.IsLoopback()
+}
+
+// baseURLProvider names the provider whose users' keys go to AI_BASE_URL.
+// Only one: a key must never go to another provider's address.
+func baseURLProvider(aiProvider string) string {
+	if p := strings.ToLower(aiProvider); slices.Contains(ai.Providers, p) {
+		return p
+	}
+	return "gemini"
 }
 
 // getenv returns the environment variable key, or fallback when it is not set.

@@ -29,7 +29,7 @@ const (
 
 // Message is one turn. A model turn has Text and/or Calls; a tool turn has
 // Results. Raw is the provider's own copy of a model turn, sent back as is on
-// the next request (Gemini requires its thought signatures to be returned).
+// the next request (both providers sign the model's thinking and check it).
 type Message struct {
 	Role    Role
 	Text    string
@@ -80,17 +80,18 @@ type Provider interface {
 var (
 	ErrRateLimited = errors.New("the AI provider's rate limit was reached; try again later")
 	ErrAuth        = errors.New("the AI provider refused the key")
+	ErrBilling     = errors.New("the AI provider reports a billing problem with the key's account")
 	ErrRefused     = errors.New("the AI provider refused to answer")
 	ErrModel       = errors.New("the AI provider does not know this model; check the model id")
 	ErrBusy        = errors.New("the AI provider is busy; try again in a minute")
 )
 
 // Providers are the names New accepts.
-var Providers = []string{"gemini"}
+var Providers = []string{"gemini", "claude"}
 
 // Config picks a provider. Provider "" means off.
 type Config struct {
-	Provider string // "gemini"
+	Provider string // one of Providers
 	APIKey   string
 	Model    string
 	BaseURL  string        // for tests; empty means the provider's own
@@ -99,33 +100,41 @@ type Config struct {
 
 // New returns the configured provider, nil when none is set.
 func New(c Config) (Provider, error) {
-	switch strings.ToLower(c.Provider) {
+	name := strings.ToLower(c.Provider)
+	var base, models string
+	switch name {
 	case "", "off", "none":
 		return nil, nil
 	case "gemini":
-		if c.APIKey == "" {
-			return nil, errors.New("AI_PROVIDER=gemini needs AI_API_KEY")
-		}
-		if c.Model == "" {
-			return nil, errors.New("AI_PROVIDER=gemini needs AI_MODEL, a model id from Google AI Studio's model list")
-		}
+		base, models = "https://generativelanguage.googleapis.com/v1beta", "Google AI Studio's model list"
 		// Google's model list names models "models/<id>"; the URL wants the id.
 		c.Model = strings.TrimPrefix(c.Model, "models/")
-		if c.Timeout == 0 {
-			c.Timeout = 60 * time.Second
-		}
-		base := c.BaseURL
-		if base == "" {
-			base = "https://generativelanguage.googleapis.com/v1beta"
-		}
-		if err := CheckBaseURL(base); err != nil {
-			return nil, err
-		}
-		return &Gemini{key: c.APIKey, model: c.Model, base: strings.TrimRight(base, "/"),
-			client: &http.Client{Timeout: c.Timeout, CheckRedirect: noRedirect}}, nil
+	case "claude":
+		base, models = "https://api.anthropic.com", "Anthropic's model list"
 	default:
-		return nil, fmt.Errorf("unknown AI_PROVIDER %q (supported: gemini)", c.Provider)
+		return nil, fmt.Errorf("unknown AI_PROVIDER %q (supported: %s)", c.Provider, strings.Join(Providers, ", "))
 	}
+	if c.APIKey == "" {
+		return nil, fmt.Errorf("AI_PROVIDER=%s needs AI_API_KEY", name)
+	}
+	if c.Model == "" {
+		return nil, fmt.Errorf("AI_PROVIDER=%s needs AI_MODEL, a model id from %s", name, models)
+	}
+	if c.BaseURL != "" {
+		base = c.BaseURL
+	}
+	if err := CheckBaseURL(base); err != nil {
+		return nil, err
+	}
+	base = strings.TrimRight(base, "/")
+	if c.Timeout == 0 {
+		c.Timeout = 60 * time.Second
+	}
+	client := &http.Client{Timeout: c.Timeout, CheckRedirect: noRedirect}
+	if name == "claude" {
+		return &Claude{key: c.APIKey, model: c.Model, base: base, client: client}, nil
+	}
+	return &Gemini{key: c.APIKey, model: c.Model, base: base, client: client}, nil
 }
 
 // noRedirect stops the client following redirects: Go would resend the

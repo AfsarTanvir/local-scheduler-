@@ -196,6 +196,8 @@ func writeAIError(w http.ResponseWriter, err error, own bool) {
 			msg = "the AI provider refused your key; check it, or enter a new one"
 		}
 		writeError(w, http.StatusBadGateway, "assistant_key", msg)
+	case errors.Is(err, ai.ErrBilling):
+		writeError(w, http.StatusBadGateway, "assistant_billing", ai.ErrBilling.Error())
 	case errors.Is(err, ai.ErrModel):
 		writeError(w, http.StatusBadGateway, "assistant_model", ai.ErrModel.Error())
 	case errors.Is(err, ai.ErrRefused):

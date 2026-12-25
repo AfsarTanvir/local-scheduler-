@@ -360,3 +360,13 @@ func (p *process) post(t *testing.T, path, body string, want int, out any) {
 		}
 	}
 }
+
+// AI_BASE_URL is one provider's address: the server's, or Gemini's as before
+// there were others.
+func TestBaseURLProvider(t *testing.T) {
+	for in, want := range map[string]string{"": "gemini", "off": "gemini", "gemini": "gemini", "Claude": "claude"} {
+		if got := baseURLProvider(in); got != want {
+			t.Errorf("%q: %s, want %s", in, got, want)
+		}
+	}
+}

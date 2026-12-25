@@ -168,6 +168,14 @@ const audit = await js(`fetch('/audit').then((r) => r.json())`)
 check('audit log says it came via the assistant', audit.some((e) => e.actor === 'ai:user:owner@ui.test' && e.action === 'POST /jobs/{id}/pause'), JSON.stringify(audit.slice(0, 2)))
 await shot('assistant-action')
 
+// Another provider: the old model id is not kept. Nothing is sent to Claude.
+await clickText('Change')
+await until(`!!document.getElementById('ak-key')`)
+await fill('ak-key', 'typed-for-gemini-0123456789')
+await fill('ak-provider', 'claude')
+check('another provider clears the model and the typed key', await until(`document.getElementById('ak-model').value === '' && document.getElementById('ak-key').value === ''`))
+await saveKey('claude-uicheckkey-0123456789-CLDE')
+check('a Claude key can be saved', await until(`/Claude key …CLDE/.test(document.querySelector('.aikey')?.innerText)`), await js(`document.querySelector('.aikey')?.innerText`))
 // Deleting the key takes the chat away again.
 await clickText('Delete')
 check('no chat after deleting the key', await until(`!!document.getElementById('ak-key') && !document.querySelector('.chat')`))

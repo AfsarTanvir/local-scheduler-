@@ -409,7 +409,10 @@ AI_KEYS_SECRET=<that result> ./local-scheduler      # the same one at every star
 
 # or one key for the server
 AI_PROVIDER=gemini AI_API_KEY=<key from Google AI Studio> AI_MODEL=<model id> ./local-scheduler
+AI_PROVIDER=claude AI_API_KEY=<key from the Claude Console> AI_MODEL=<model id> ./local-scheduler
 ```
+
+Gemini and Claude are supported. Each user picks the provider of their own key; it need not be the server's.
 
 - **Whose key is used.** A user's own key answers only that user's questions; owners and viewers can
   both save one. The server's key (`AI_API_KEY`) answers for the admin key and keyless local use. Users
@@ -426,7 +429,7 @@ AI_PROVIDER=gemini AI_API_KEY=<key from Google AI Studio> AI_MODEL=<model id> ./
 - **What leaves the server.** The model only sees the question and what its tools return: names
   of applications and jobs, schedules, times and counts. It never sees target URLs, headers,
   request bodies, run output, error text or emails. Google may use what is sent on its **free tier**
-  to improve its products; use a paid key if even job names are confidential.
+  to improve its products; Claude has no free tier, so every question costs its key's owner a little; use a paid key if even job names are confidential.
 - **Changes need your click.** The tools see only what the person asking may see (an
   application key: its own application). For a change (pause, resume, run or delete a job; clear
   history; create or delete an application; create or revoke a key; create a user, change a role,
@@ -458,13 +461,13 @@ AI_PROVIDER=gemini AI_API_KEY=<key from Google AI Studio> AI_MODEL=<model id> ./
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | (none) | Creates this dashboard owner at startup if no user has the email. Unset the password afterwards |
 | `SECURE_COOKIES` | `false` | `true`: the session cookie is only sent over HTTPS (set it behind a TLS proxy) |
 | `LOCAL_DEV` | `false` | `true`: with `API_KEY` set, requests without a key may still create and delete named schedules (`/schedules`), nothing else. Only on your own machine |
-| `AI_PROVIDER` | (none) | `gemini` turns the dashboard's assistant on. Off when empty |
-| `AI_API_KEY` | (none) | The provider's key (for Gemini, from Google AI Studio). Never logged |
-| `AI_MODEL` | (none) | The model id, e.g. one from Google AI Studio's model list. Required with `AI_PROVIDER`, as model names change often |
+| `AI_PROVIDER` | (none) | `gemini` or `claude` turns the dashboard's assistant on. Off when empty |
+| `AI_API_KEY` | (none) | The provider's key (for Gemini from Google AI Studio, for Claude from the Claude Console). Never logged |
+| `AI_MODEL` | (none) | The model id, from the provider's model list. Required with `AI_PROVIDER`, as model names change often |
 | `AI_SHARE_KEY` | `false` | `true`: dashboard users without a key of their own, and application keys, may use the server's `AI_API_KEY` |
 | `AI_KEYS_SECRET` | (none) | Lets dashboard users save their own AI key, encrypted with this secret. At least 32 random characters (`openssl rand -hex 32`). Changing it makes saved keys unreadable. Not allowed together with `ALLOW_SHELL_JOBS=true` |
 | `AI_REQUESTS_PER_MINUTE` | `5` | Requests to the provider a minute with one key (one question takes 2 or more). Over it, a question waits its turn. Gemini's free tier allows 5 for some models; `0` means no limit, and 1 is refused (a question could not finish) |
-| `AI_BASE_URL` | (provider's own) | Another address for the provider's API, e.g. a proxy, or a fake one in tests. Users' own keys go there too. Must be https, except to this machine, as the key goes with every request |
+| `AI_BASE_URL` | (provider's own) | Another address for the provider's API, e.g. a proxy, or a fake one in tests: for Gemini with the version (`https://.../v1beta`), for Claude without it (`/v1/messages` is added). Users' own keys for the same provider go there too (`AI_PROVIDER`; Gemini if that is not set); other providers' keys never do. Must be https, except to this machine, as the key goes with every request |
 | `ALLOW_SHELL_JOBS` | `false` | Set to `true` to allow shell jobs. They run commands on this machine, so only enable this when the API is not reachable by others |
 
 ## Project structure

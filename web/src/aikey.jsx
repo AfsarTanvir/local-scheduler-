@@ -3,7 +3,8 @@ import { api, del, get, post } from './api.js'
 
 // What each provider needs from the user.
 const providers = {
-  gemini: { name: 'Gemini', where: 'Google AI Studio', url: 'https://aistudio.google.com/apikey' },
+  gemini: { name: 'Gemini', where: 'Google AI Studio', url: 'https://aistudio.google.com/apikey', model: 'model id from the provider\'s list' },
+  claude: { name: 'Claude', where: 'the Claude Console', url: 'https://platform.claude.com/keys/api-keys', model: 'e.g. claude-opus-5-6' },
 }
 const label = (p) => providers[p]?.name ?? p
 
@@ -75,6 +76,8 @@ function KeyForm({ state, onSaved, onCancel }) {
   const [error, setError] = useState(null)
   const [saving, setSaving] = useState(false)
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value })
+  // Another provider has other models, and must never get this one's key.
+  const setProvider = (e) => setF({ ...f, provider: e.target.value, model: old?.provider === e.target.value ? old.model : '', key: '' })
   const p = providers[f.provider]
   const keep = old?.readable && old.provider === f.provider // the saved key can stay
 
@@ -95,11 +98,11 @@ function KeyForm({ state, onSaved, onCancel }) {
       )}
       <div className="grid">
         <label>Provider
-          <select id="ak-provider" value={f.provider} onChange={set('provider')}>
+          <select id="ak-provider" value={f.provider} onChange={setProvider}>
             {state.providers.map((v) => <option key={v} value={v}>{label(v)}</option>)}
           </select>
         </label>
-        <label>Model<input id="ak-model" value={f.model} onChange={set('model')} required placeholder="model id from the provider's list" /></label>
+        <label>Model<input id="ak-model" value={f.model} onChange={set('model')} required placeholder={p?.model} /></label>
         <label>API key
           <input id="ak-key" type="password" autoComplete="off" value={f.key} onChange={set('key')} required={!keep}
             placeholder={keep ? 'leave empty to keep the saved key' : ''} />
