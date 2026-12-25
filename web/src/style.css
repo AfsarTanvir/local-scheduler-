@@ -83,6 +83,7 @@ button.danger { color: var(--critical); }
 button.link { border: 0; padding: 0; color: var(--accent); background: none; }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
 td.actions { margin: 0; }
+.report[aria-busy="true"] { opacity: 0.5; }
 .error { background: color-mix(in srgb, var(--critical) 12%, transparent); color: var(--critical); border-radius: 6px; padding: 8px 10px; margin-bottom: 12px; }
 .notice { background: color-mix(in srgb, var(--accent) 12%, transparent); border-radius: 6px; padding: 10px; margin-bottom: 12px; }
 
