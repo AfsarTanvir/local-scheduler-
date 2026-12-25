@@ -63,7 +63,7 @@ func TestOpenAIToolRoundTrip(t *testing.T) {
 	}
 	want := `{"model":"test-model","instructions":"be short","input":[{"role":"user","content":"q0"},{"role":"assistant","content":"a0"},{"role":"user","content":"which job fails most?"}],` +
 		`"tools":[{"type":"function","name":"top_jobs","description":"d","parameters":{"type":"object"},"strict":false},` +
-		`{"type":"function","name":"list_apps","description":"d","parameters":{"properties":{},"type":"object"},"strict":false}],"max_output_tokens":25000,"store":false}`
+		`{"type":"function","name":"list_apps","description":"d","parameters":{"properties":{},"type":"object"},"strict":false}],"store":false}`
 	if f.raw != want {
 		t.Errorf("first request\n%s\nwant\n%s", f.raw, want)
 	}
@@ -109,6 +109,7 @@ func TestOpenAIErrors(t *testing.T) {
 		{429, apiErr("tokens", "rate_limit_exceeded"), ErrRateLimited, ""},
 		{429, apiErr("insufficient_quota", "insufficient_quota"), ErrBilling, ""},
 		{429, apiErr("x", "credit_balance_exhausted"), ErrBilling, ""},
+		{429, apiErr("x", "billing_not_active"), ErrBilling, ""},
 		{429, apiErr("x", "project_spend_limit_exceeded"), ErrBilling, ""},
 		{503, apiErr("service_unavailable_error", "server_is_overloaded"), ErrBusy, ""},
 		{400, `{"error":{"type":"invalid_request_error","code":null,"message":"bad"}}`, nil, "400 bad"},

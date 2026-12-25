@@ -10,14 +10,12 @@ import (
 
 // OpenAI calls the Responses API with function calling. Nothing is stored
 // there for later turns (store: false), so each request carries the whole
-// conversation. Reasoning effort is left at each model's default.
+// conversation. Reasoning effort and the output limit are left at each
+// model's default: a limit above the model's own is refused.
 type OpenAI struct {
 	key, model, base string
 	client           *http.Client
 }
-
-// openaiMaxTokens is room for one turn, the model's reasoning included.
-const openaiMaxTokens = 25000
 
 func (o *OpenAI) Name() string { return "openai" }
 
@@ -50,12 +48,11 @@ type oTool struct {
 }
 
 type oRequest struct {
-	Model           string            `json:"model"`
-	Instructions    string            `json:"instructions,omitempty"`
-	Input           []json.RawMessage `json:"input"`
-	Tools           []oTool           `json:"tools,omitempty"`
-	MaxOutputTokens int               `json:"max_output_tokens"`
-	Store           bool              `json:"store"`
+	Model        string            `json:"model"`
+	Instructions string            `json:"instructions,omitempty"`
+	Input        []json.RawMessage `json:"input"`
+	Tools        []oTool           `json:"tools,omitempty"`
+	Store        bool              `json:"store"`
 }
 
 type oError struct {
@@ -74,7 +71,7 @@ type oReply struct {
 }
 
 func (o *OpenAI) Send(ctx context.Context, req Request) (Message, error) {
-	body := oRequest{Model: o.model, Instructions: req.System, MaxOutputTokens: openaiMaxTokens}
+	body := oRequest{Model: o.model, Instructions: req.System}
 	for _, m := range req.Messages {
 		items, err := openaiItems(m)
 		if err != nil {
@@ -177,7 +174,7 @@ func (o *OpenAI) error(status int, e oError) error {
 	case status == http.StatusTooManyRequests:
 		// Also the status for an account without credit or over its spend
 		// limit, where trying again later does not help.
-		if e.Type == "insufficient_quota" || code == "insufficient_quota" || code == "credit_balance_exhausted" ||
+		if e.Type == "insufficient_quota" || code == "insufficient_quota" || code == "credit_balance_exhausted" || code == "billing_not_active" ||
 			strings.HasSuffix(code, "_spend_limit_exceeded") || strings.HasSuffix(code, "_usage_limit_exceeded") {
 			return ErrBilling
 		}
