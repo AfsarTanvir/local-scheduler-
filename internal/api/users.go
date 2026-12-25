@@ -286,7 +286,7 @@ func (s *Server) setPassword(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	if err := s.store.SetPassword(id, hash); err != nil {
+	if err := s.store.SetPassword(id, hash, c.userID == id); err != nil {
 		writeStoreError(w, err)
 		return
 	}

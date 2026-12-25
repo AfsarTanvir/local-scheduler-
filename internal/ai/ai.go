@@ -81,8 +81,12 @@ var (
 	ErrRateLimited = errors.New("the AI provider's rate limit was reached; try again later")
 	ErrAuth        = errors.New("the AI provider refused the key")
 	ErrRefused     = errors.New("the AI provider refused to answer")
+	ErrModel       = errors.New("the AI provider does not know this model; check the model id")
 	ErrBusy        = errors.New("the AI provider is busy; try again in a minute")
 )
+
+// Providers are the names New accepts.
+var Providers = []string{"gemini"}
 
 // Config picks a provider. Provider "" means off.
 type Config struct {
@@ -114,7 +118,7 @@ func New(c Config) (Provider, error) {
 		if base == "" {
 			base = "https://generativelanguage.googleapis.com/v1beta"
 		}
-		if err := checkBaseURL(base); err != nil {
+		if err := CheckBaseURL(base); err != nil {
 			return nil, err
 		}
 		return &Gemini{key: c.APIKey, model: c.Model, base: strings.TrimRight(base, "/"),
@@ -128,9 +132,9 @@ func New(c Config) (Provider, error) {
 // key header to wherever the redirect points, plain http included.
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
-// checkBaseURL refuses plain http except to this machine: the key is sent
+// CheckBaseURL refuses plain http except to this machine: the key is sent
 // with every request.
-func checkBaseURL(base string) error {
+func CheckBaseURL(base string) error {
 	u, err := url.Parse(base)
 	if err != nil || u.Host == "" {
 		return fmt.Errorf("AI_BASE_URL %q is not a URL", base)

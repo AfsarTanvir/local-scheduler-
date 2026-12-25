@@ -58,7 +58,7 @@ export default function App() {
       body = <Users me={me} canEdit={canEdit} />
       break
     case 'assistant':
-      body = <Assistant />
+      body = <Assistant ownKeys={me.aiKeys} />
       break
     default:
       body = <Overview />

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -201,5 +202,24 @@ func TestGeminiBusy(t *testing.T) {
 	}
 	if len(*bodies) != 1 {
 		t.Fatalf("the client itself must not retry (the limiter does): %d", len(*bodies))
+	}
+}
+
+// Error texts can reach a log or an answer, so they must not name the key.
+func TestGeminiErrorHidesKey(t *testing.T) {
+	const key = "k-0123456789-secret"
+	status := http.StatusForbidden
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		fmt.Fprintf(w, `{"error":{"message":"Consumer 'api_key:%s' has been suspended."}}`, key)
+	}))
+	defer srv.Close()
+	p, _ := New(Config{Provider: "gemini", APIKey: key, Model: "m", BaseURL: srv.URL})
+	for s, want := range map[int]error{http.StatusForbidden: ErrAuth, http.StatusNotFound: ErrModel, http.StatusInternalServerError: nil} {
+		status = s
+		_, err := p.Send(context.Background(), Request{Messages: []Message{{Role: RoleUser, Text: "q"}}})
+		if err == nil || strings.Contains(err.Error(), key) || (want != nil && !errors.Is(err, want)) {
+			t.Errorf("%d: %v", s, err)
+		}
 	}
 }

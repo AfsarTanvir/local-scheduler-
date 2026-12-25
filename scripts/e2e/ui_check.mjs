@@ -131,6 +131,20 @@ await shot('overview')
 // Assistant page, against the fake provider: question, tool call, answer.
 check('Assistant menu shown when AI is on', await js(`[...document.querySelectorAll('nav a')].some((a) => a.textContent === 'Assistant')`))
 await js(`location.hash = '#/assistant'; true`)
+// The server's key is not shared, so the user needs their own first.
+check('AI key form shown, no chat yet', await until(`!!document.getElementById('ak-key') && !document.querySelector('.chat')`))
+const saveKey = async (key) => { await fill('ak-model', 'fake-model'); await fill('ak-key', key); await clickText('Save key') }
+await saveKey('refused-uicheckkey-0123456789')
+check('saved key shows only its end', await until(`document.querySelector('.aikey')?.innerText.includes('…6789') && !document.getElementById('ak-key')`))
+await clickText('Test key')
+check('a refused key is reported', await until(`document.querySelector('.aikey .error')?.innerText.includes('refused your key')`))
+await clickText('Change')
+await until(`!!document.getElementById('ak-key')`)
+await saveKey('good-uicheckkey-0123456789-WXYZ')
+check('key replaced', await until(`document.querySelector('.aikey')?.innerText.includes('…WXYZ')`))
+await clickText('Test key')
+check('a good key passes the test', await until(`document.querySelector('.aikey')?.innerText.includes('The key works')`), await js(`document.querySelector('.aikey')?.innerText`))
+await shot('ai-key')
 check('Assistant page shows example questions', await until(`document.querySelectorAll('.chat .examples button').length === 4`))
 await js(`(() => { const el = document.querySelector('textarea[aria-label="Question"]'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, 'what jobs are there?'); el.dispatchEvent(new Event('input', { bubbles: true })); return true })()`)
 await js(`[...document.querySelectorAll('.ask button')].find((b) => b.textContent === 'Ask').click(); true`)
@@ -153,6 +167,10 @@ check('paused after Confirm', after.find((j) => j.name === 'UI check: weekday re
 const audit = await js(`fetch('/audit').then((r) => r.json())`)
 check('audit log says it came via the assistant', audit.some((e) => e.actor === 'ai:user:owner@ui.test' && e.action === 'POST /jobs/{id}/pause'), JSON.stringify(audit.slice(0, 2)))
 await shot('assistant-action')
+
+// Deleting the key takes the chat away again.
+await clickText('Delete')
+check('no chat after deleting the key', await until(`!!document.getElementById('ak-key') && !document.querySelector('.chat')`))
 
 console.log(`\nRESULT: ${pass} passed, ${fail} failed`)
 ws.close()

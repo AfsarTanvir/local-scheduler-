@@ -17,12 +17,11 @@ import (
 //
 // A request the provider answers with ErrBusy (overloaded) is tried once
 // more, a moment later; the second try takes a turn like any other.
-func Limited(p Provider, perMinute int) Provider {
-	return &limited{p: p, perMinute: max(perMinute, 0), now: time.Now, retryWait: 2 * time.Second}
-}
+func Limited(p Provider, perMinute int) Provider { return NewLimiter(perMinute).Limit(p) }
 
-type limited struct {
-	p         Provider
+// Limiter counts the requests made with one key; see Limited. It holds no
+// key itself, so it can be kept while providers come and go.
+type Limiter struct {
 	perMinute int // 0: no limit
 	retryWait time.Duration
 
@@ -30,6 +29,19 @@ type limited struct {
 	turns    []time.Time // start times of requests in the last minute and waiting ones, oldest first
 	inFlight int         // questions admitted and not done
 	now      func() time.Time
+}
+
+// NewLimiter allows perMinute requests a minute (0: no limit).
+func NewLimiter(perMinute int) *Limiter {
+	return &Limiter{perMinute: max(perMinute, 0), now: time.Now, retryWait: 2 * time.Second}
+}
+
+// Limit returns p limited by l, together with all else l limits.
+func (l *Limiter) Limit(p Provider) Provider { return &limited{p: p, Limiter: l} }
+
+type limited struct {
+	p Provider
+	*Limiter
 }
 
 func (l *limited) Name() string { return l.p.Name() }
@@ -49,7 +61,7 @@ func (l *limited) Send(ctx context.Context, req Request) (Message, error) {
 }
 
 // wait takes a turn no earlier than after, and waits for it.
-func (l *limited) wait(ctx context.Context, after time.Duration) error {
+func (l *Limiter) wait(ctx context.Context, after time.Duration) error {
 	turn := l.reserve(after)
 	wait := turn.Sub(l.now())
 	if wait <= 0 {
@@ -72,7 +84,7 @@ func (l *limited) wait(ctx context.Context, after time.Duration) error {
 
 // reserve returns the first time, at least after from now, at which fewer
 // than perMinute turns fall in the minute before it, and books it.
-func (l *limited) reserve(after time.Duration) time.Time {
+func (l *Limiter) reserve(after time.Duration) time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	turn := l.nextTurn(after)
@@ -85,7 +97,7 @@ func (l *limited) reserve(after time.Duration) time.Time {
 
 // nextTurn finds the turn reserve would book, without booking it. l.mu
 // must be held.
-func (l *limited) nextTurn(after time.Duration) time.Time {
+func (l *Limiter) nextTurn(after time.Duration) time.Time {
 	now := l.now()
 	turn := now.Add(after)
 	if l.perMinute == 0 {
@@ -115,7 +127,7 @@ func (l *limited) nextTurn(after time.Duration) time.Time {
 }
 
 // release gives back a turn that was not used.
-func (l *limited) release(turn time.Time) {
+func (l *Limiter) release(turn time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if i := slices.IndexFunc(l.turns, turn.Equal); i >= 0 {
@@ -128,7 +140,7 @@ func (l *limited) release(turn time.Time) {
 // at 5), and its first `turns` requests must all get their turn within
 // `within`. Checked and counted under one lock, so questions arriving
 // together can't all get in. done must be called when it is answered.
-func (l *limited) Admit(turns int, within time.Duration) (done func(), ok bool) {
+func (l *Limiter) Admit(turns int, within time.Duration) (done func(), ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.perMinute == 0 {

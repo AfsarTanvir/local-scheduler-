@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 // Gemini calls Google's generateContent REST API with function calling.
@@ -143,7 +144,11 @@ func (g *Gemini) Send(ctx context.Context, req Request) (Message, error) {
 		if jsonErr == nil && reply.Error != nil && reply.Error.Message != "" {
 			msg = reply.Error.Message
 		}
+		// Error texts can end up in a log or an answer; some name the key.
+		msg = strings.ReplaceAll(msg, g.key, "[key]")
 		switch status {
+		case http.StatusNotFound:
+			return Message{}, fmt.Errorf("%w (%s)", ErrModel, msg)
 		case http.StatusServiceUnavailable:
 			return Message{}, fmt.Errorf("%w: %s", ErrBusy, msg)
 		case http.StatusTooManyRequests:

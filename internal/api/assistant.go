@@ -40,8 +40,10 @@ type chatTurn struct {
 }
 
 func (s *Server) assistant(w http.ResponseWriter, r *http.Request) {
-	if s.AI == nil {
-		writeError(w, http.StatusServiceUnavailable, "assistant_off", "the assistant is off: set AI_PROVIDER, AI_API_KEY and AI_MODEL")
+	c := callerOf(r)
+	provider, own, err := s.providerFor(c)
+	if err != nil {
+		writeProviderError(w, err)
 		return
 	}
 	var in struct {
@@ -94,17 +96,9 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	c := callerOf(r)
-	who := "admin"
-	switch {
-	case c.user != "":
-		who = "user:" + c.user
-	case c.prefix != "":
-		who = "key:" + c.prefix
-	}
 	// Refuse at once, rather than spend quota on a question that would
 	// run out of time waiting for its later turns.
-	if a, ok := s.AI.(ai.Admitter); ok {
+	if a, ok := provider.(ai.Admitter); ok {
 		done, ok := a.Admit(assistantTypicalTurns, assistantTurnsWithin)
 		if !ok {
 			w.Header().Set("Retry-After", "30")
@@ -114,9 +108,7 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request) {
 		defer done()
 	}
 
-	if ok, wait := s.aiLimiter.allow(who, time.Now()); !ok {
-		w.Header().Set("Retry-After", fmt.Sprint(int(wait.Seconds())+1))
-		writeError(w, http.StatusTooManyRequests, "rate_limited", fmt.Sprintf("at most %d questions a minute", assistantPerMin))
+	if !s.allowAI(w, c, "questions") {
 		return
 	}
 
@@ -127,7 +119,7 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request) {
 	used := []string{}
 	actions := []*proposal{}
 	for range assistantRounds {
-		m, err := s.AI.Send(ctx, ai.Request{System: system, Messages: msgs, Tools: tools})
+		m, err := provider.Send(ctx, ai.Request{System: system, Messages: msgs, Tools: tools})
 		if err != nil && len(actions) > 0 {
 			// Keep what was proposed: the model was told it would be shown.
 			slog.Warn("assistant: AI provider failed after proposing changes", "err", err)
@@ -136,7 +128,7 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			writeAIError(w, err)
+			writeAIError(w, err, own)
 			return
 		}
 		msgs = append(msgs, m)
@@ -192,13 +184,20 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request) {
 	writeError(w, http.StatusBadGateway, "assistant_gave_up", "the assistant needed too many steps; ask a narrower question")
 }
 
-func writeAIError(w http.ResponseWriter, err error) {
+// writeAIError answers for a failed provider. own: the asker's own key was used.
+func writeAIError(w http.ResponseWriter, err error, own bool) {
 	switch {
 	case errors.Is(err, ai.ErrRateLimited), errors.Is(err, ai.ErrBusy):
 		w.Header().Set("Retry-After", "60")
 		writeError(w, http.StatusServiceUnavailable, "assistant_busy", err.Error())
 	case errors.Is(err, ai.ErrAuth):
-		writeError(w, http.StatusBadGateway, "assistant_key", "the AI provider refused the key; check AI_API_KEY")
+		msg := "the AI provider refused the key; check AI_API_KEY"
+		if own {
+			msg = "the AI provider refused your key; check it, or enter a new one"
+		}
+		writeError(w, http.StatusBadGateway, "assistant_key", msg)
+	case errors.Is(err, ai.ErrModel):
+		writeError(w, http.StatusBadGateway, "assistant_model", ai.ErrModel.Error())
 	case errors.Is(err, ai.ErrRefused):
 		writeError(w, http.StatusUnprocessableEntity, "assistant_refused", err.Error())
 	case errors.Is(err, context.DeadlineExceeded):
@@ -206,6 +205,10 @@ func writeAIError(w http.ResponseWriter, err error) {
 	case errors.Is(err, context.Canceled):
 		// Shutdown cancels requests; or the asker left, and nobody reads this.
 		writeError(w, http.StatusServiceUnavailable, "shutting_down", "the scheduler is shutting down; ask again after it restarts")
+	case own:
+		// Not a fault of this server, so no error in its log.
+		slog.Warn("assistant: AI provider failed with a user's own key", "err", err)
+		writeError(w, http.StatusBadGateway, "assistant_failed", "the AI provider failed; try again later")
 	default:
 		// Details (addresses, model) go to the log, not to the asker.
 		slog.Error("assistant: AI provider failed", "err", err)

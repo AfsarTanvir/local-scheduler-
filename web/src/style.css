@@ -130,6 +130,10 @@ textarea { font: inherit; color: var(--text-primary); background: var(--surface-
 .chat .bubble { white-space: pre-wrap; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-0); }
 .chat .turn.user .bubble { background: var(--accent); color: #fff; border-color: var(--accent); }
 .chat .examples { display: flex; flex-wrap: wrap; gap: 8px; }
+.aikey { margin-bottom: 10px; }
+.aikey .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.aikey .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; margin: 12px 0; }
+.aikey .grid input, .aikey .grid select { min-width: 0; }
 .ask { display: flex; gap: 8px; align-items: flex-end; margin-top: 10px; }
 .ask textarea { flex: 1; }
 .chat .action { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 8px; display: flex; flex-direction: column; gap: 6px; }
