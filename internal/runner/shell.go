@@ -3,8 +3,11 @@ package runner
 import (
 	"bytes"
 	"context"
+	"os"
 	"os/exec"
 	"runtime"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/AfsarTanvir/local-scheduler-/internal/job"
@@ -14,6 +17,7 @@ import (
 // A non-zero exit code is a failure.
 func runShell(ctx context.Context, t *job.ShellTarget) (string, error) {
 	cmd := shellCommand(ctx, t.Command)
+	cmd.Env = shellEnv(os.Environ())
 	killGroup(cmd)
 
 	// Keep only the start of the output while the command runs. Collecting
@@ -29,6 +33,19 @@ func runShell(ctx context.Context, t *job.ShellTarget) (string, error) {
 	cmd.WaitDelay = 5 * time.Second
 	err := cmd.Run()
 	return out.buf.String(), err
+}
+
+// secretEnv are the server's own secrets. Shell jobs do not get them.
+var secretEnv = []string{"API_KEY", "ADMIN_PASSWORD", "AI_API_KEY", "AI_KEYS_SECRET"}
+
+// shellEnv returns env without the server's secrets. The rest is kept, as
+// commands need PATH and may use variables set for them.
+func shellEnv(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		// Windows ignores case in names.
+		return slices.ContainsFunc(secretEnv, func(s string) bool { return strings.EqualFold(s, name) })
+	})
 }
 
 // shellCommand uses the platform's own shell, so commands work on

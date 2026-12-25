@@ -210,3 +210,14 @@ func TestShellLargeOutputIsCut(t *testing.T) {
 		t.Fatalf("output has %d bytes, want the first %d bytes plus the truncated marker", len(run.Output), maxOutput)
 	}
 }
+
+func TestShellEnvHasNoServerSecrets(t *testing.T) {
+	for _, name := range secretEnv {
+		t.Setenv(name, "canary")
+	}
+	t.Setenv("KEEP_ME", "kept")
+	run := Run(context.Background(), shellJob("env"))
+	if strings.Contains(run.Output, "canary") || !strings.Contains(run.Output, "KEEP_ME=kept") || !strings.Contains(run.Output, "PATH=") {
+		t.Fatalf("a shell job's environment:\n%s", run.Output)
+	}
+}
