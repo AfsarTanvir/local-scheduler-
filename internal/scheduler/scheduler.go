@@ -299,7 +299,7 @@ func (s *Scheduler) Stop(ctx context.Context) error {
 	case <-finished:
 		return nil
 	case <-ctx.Done():
-		slog.Warn("shutdown timeout reached, canceling running jobs")
+		slog.Warn("canceling running jobs", "reason", context.Cause(ctx))
 		s.cancel()
 		<-finished
 		return ctx.Err()

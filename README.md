@@ -180,7 +180,12 @@ print(job["id"], job["nextRunAt"])
 | `GET`, `POST` | `/users` | List / add dashboard users (owner) |
 | `POST` | `/users/{id}/disable`, `/users/{id}/password` | Disable a user (owner); change a password (owner, or your own) |
 | `POST` | `/users/{id}/role` | Make a user `owner` or `viewer` (owner). The last active owner cannot step down or be disabled |
-| `GET` | `/stats?groupBy=app\|job\|hour&from=&to=&app=&job=` | Usage: runs, failures, retries, total and max time. Kept after runs are deleted |
+| `GET` | `/stats?groupBy=app\|job\|hour&from=&to=&app=&job=&sort=&limit=` | Usage: runs, failures, retries, total, average and max time. Kept after runs are deleted. `sort=totalMs\|failures\|runs\|retries\|maxMs\|avgMs` puts the biggest first: `groupBy=job&sort=failures&limit=10` is the 10 jobs that failed most |
+| `GET` | `/status?app=&next=` | Now: runs in progress, runs waiting to retry, job and paused counts, the next jobs due |
+| `POST` | `/assistant` | Ask the AI assistant (read-only) about usage and state: `{"messages":[{"role":"user","text":"Which job failed most this week?"}]}`. Off unless `AI_PROVIDER` or `AI_KEYS_SECRET` is set; see below |
+| `GET` `PUT` `DELETE` | `/me/ai-key` | A dashboard user's own AI key: see which one is saved, save `{"provider":"gemini","model":"...","key":"..."}`, delete it. The key itself is never returned |
+| `POST` | `/me/ai-key/test` | Send the provider one short request with the saved key |
+| `DELETE` | `/runs?app=&job=&status=success\|failed&before=` | Clear finished runs from the history (`all=true` for all). Unknown or empty parameters are refused. Runs in progress and usage counts are kept. Returns `{"deleted": n}` |
 | `GET` | `/runs?status=failed&from=&to=&app=&limit=&before=` | Runs across jobs, newest first. Next page: `before=<last id>` |
 | `GET` | `/audit?from=&to=&app=&limit=&before=` | Changes made through the API (every non-GET request, refused ones too), newest first |
 | `POST` | `/applications` | Create an application (admin) |
@@ -224,7 +229,7 @@ The full description is in [internal/api/openapi.yaml](internal/api/openapi.yaml
 | `runAt` | one of these two | One-time run, RFC 3339, e.g. `2026-10-04T09:00:00Z` |
 | `timezone` | no | Timezone for `schedule`, e.g. `Asia/Dhaka`. Default `UTC` |
 | `type` | yes | `http` or `shell` |
-| `http` | for `http` | `url`, `method` (default `GET`), `headers`, `body`. Any 2xx response is a success |
+| `http` | for `http` | `url`, `method` (default `GET`), `headers`, `body`. Any 2xx response is a success once its whole body has arrived; if the timeout or a lost connection cuts it off, the run fails |
 | `shell` | for `shell` | `command`. Runs with `sh -c` (Linux/macOS) or `cmd /C` (Windows). Exit code 0 is a success |
 | `timeoutSeconds` | no | Max duration of one run. Default 30, max 3600 |
 | `history` | no | Which runs are kept in the run history: `all` (default), `failures` or `none`. For jobs that run every second. The last run, fail streak and usage are kept anyway |
@@ -255,6 +260,9 @@ curl -X PATCH localhost:8080/jobs/<id> -d '{"retries": 5, "schedule": "0 3 * * *
   A one-time job has only that run, so it waits for the running one (e.g. a "run now") to finish instead.
 - **Missed runs** (paused, machine asleep) turn into one catch-up run, then the normal schedule continues.
 - **Shutdown** (`Ctrl+C` / `docker stop`): no new runs start; running jobs get 30 seconds to finish.
+  A second `Ctrl+C`, at least a second later, cancels them at once: those runs are saved as failed, or tried again after the next start.
+  Docker itself kills a container after 10 seconds, so use `docker stop -t 40` (or `stop_grace_period: 40s` in
+  Compose) if jobs can run longer than that.
 - **Crash** (`kill -9`, power loss): on the next start, runs that were in progress are marked `failed`
   ("interrupted") and are not repeated. Their jobs continue with the next scheduled run.
 
@@ -372,7 +380,11 @@ server others can reach: anyone could then create and delete schedules that call
 The scheduler does what anyone who can reach its API tells it to. Keep that in mind:
 
 - **Set `API_KEY`** whenever anything other than your own machine can reach the port, and
-  `LISTEN_ADDR=127.0.0.1:8080` when only this machine should reach it.
+  `LISTEN_ADDR=127.0.0.1:8080` when only this machine should reach it. Without a key, changes that a
+  browser sends without the header `X-Requested-By` are refused (403 `csrf`), so other websites cannot
+  make them; programs such as curl are not affected. This does not stop a site that points its own name
+  at your machine (DNS rebinding): only `API_KEY` does, and with `LOCAL_DEV=true` the `/schedules`
+  routes stay open to it.
 - **Where HTTP jobs may call:** link-local addresses, which include cloud metadata (`169.254.169.254`),
   are always refused. Private networks and localhost are allowed by default, because local apps live
   there; set `BLOCK_PRIVATE_TARGETS=true` and/or `ALLOWED_TARGET_HOSTS` on shared servers. The check is
@@ -384,6 +396,60 @@ The scheduler does what anyone who can reach its API tells it to. Keep that in m
 - **Job headers and bodies are stored as plain text** in the database and returned by `GET /jobs`.
   Anyone with API access, or with a copy of the database file, can read tokens you put there.
 - **Shell jobs** (`ALLOW_SHELL_JOBS=true`) let anyone with API access run any command as the scheduler's user.
+  Jobs get the server's environment without `API_KEY`, `ADMIN_PASSWORD`, `AI_API_KEY` and
+  `AI_KEYS_SECRET`; a job that calls this API needs a key in a variable of another name. On Linux they
+  cannot read those from the server's process either, unless it runs as root outside a container. This is not a sandbox: jobs can still read and
+  change every file the scheduler's user can, such as the database or an `.env` file.
+
+## AI assistant
+
+The dashboard can answer questions such as "which application used the most time this week?",
+"which 5 jobs failed most?" or "what is running now?". It is off unless you turn it on:
+
+```sh
+# each dashboard user saves their own key on the Assistant page
+openssl rand -hex 32          # once: keep the result with your other secrets
+AI_KEYS_SECRET=<that result> ./local-scheduler      # the same one at every start
+
+# or one key for the server
+AI_PROVIDER=gemini AI_API_KEY=<key from Google AI Studio> AI_MODEL=<model id> ./local-scheduler
+AI_PROVIDER=claude AI_API_KEY=<key from the Claude Console> AI_MODEL=<model id> ./local-scheduler
+AI_PROVIDER=openai AI_API_KEY=<key from the OpenAI platform> AI_MODEL=<model id> ./local-scheduler
+```
+
+Gemini, Claude and ChatGPT (`openai`) are supported. Each user picks the provider of their own key; it need not be the server's.
+
+- **Whose key is used.** A user's own key answers only that user's questions; owners and viewers can
+  both save one. The server's key (`AI_API_KEY`) answers for the admin key and keyless local use. Users
+  without a key of their own, and application keys, may use it only with `AI_SHARE_KEY=true`. If a
+  user's own key fails, the server's is not used instead.
+- **How users' keys are kept.** Encrypted in the database (AES-256-GCM) with a key made from
+  `AI_KEYS_SECRET`. After saving, only the last 4 characters are shown, to that user alone. Disabling a
+  user deletes theirs, and so does someone else setting their password, who could otherwise log in
+  and use it. Keep the secret outside the database and its backups: whoever has both can read
+  the keys, and so can whoever controls the running server. If the secret is lost or changed, users
+  have to enter their keys again. It cannot be combined with `ALLOW_SHELL_JOBS=true`, as shell jobs
+  could read the secret. Use HTTPS, or a key can be read on the network while it is sent.
+
+- **What leaves the server.** The model only sees the question and what its tools return: names
+  of applications and jobs, schedules, times and counts. It never sees target URLs, headers,
+  request bodies, run output, error text or emails. Google may use what is sent on its **free tier**
+  to improve its products; with Claude and OpenAI every question costs the key's owner a little; use a paid key if even job names are confidential.
+- **Changes need your click.** The tools see only what the person asking may see (an
+  application key: its own application). For a change (pause, resume, run or delete a job; clear
+  history; create or delete an application; create or revoke a key; create a user, change a role,
+  disable a user) the assistant only *proposes*: the server finds the target, writes the
+  description itself and the page shows it with a **Confirm** button. Confirm makes the normal API
+  call with your own login, so every usual check applies, and the audit log shows the actor as
+  `ai:<you>` (only for that proposal's own request, once, within 15 minutes). Passwords are typed on the page and new keys shown there; neither reaches the model,
+  and the model is never given a list of users' emails. Viewers may ask, not change.
+- **Quotas.** One question takes two or more requests. Free tiers are small (Gemini: as few as
+  5 requests a minute and 20 a day for some models). `AI_REQUESTS_PER_MINUTE` (default 5) keeps each
+  key under the per-minute limit. One question per 5 requests a minute is answered at a
+  time with one key (one at the default); a question asked meanwhile is refused at once, before it uses any
+  quota. Each person may ask 3 a minute. When the provider's limit is reached the assistant says so; for the server's
+  own key, the provider's details are only in the server log.
+- Model ids change often, so `AI_MODEL` has no default.
 
 ## Configuration
 
@@ -401,6 +467,13 @@ The scheduler does what anyone who can reach its API tells it to. Keep that in m
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | (none) | Creates this dashboard owner at startup if no user has the email. Unset the password afterwards |
 | `SECURE_COOKIES` | `false` | `true`: the session cookie is only sent over HTTPS (set it behind a TLS proxy) |
 | `LOCAL_DEV` | `false` | `true`: with `API_KEY` set, requests without a key may still create and delete named schedules (`/schedules`), nothing else. Only on your own machine |
+| `AI_PROVIDER` | (none) | `gemini`, `claude` or `openai` turns the dashboard's assistant on. Off when empty |
+| `AI_API_KEY` | (none) | The provider's key (for Gemini from Google AI Studio, for Claude from the Claude Console, for `openai` from the OpenAI platform). Never logged |
+| `AI_MODEL` | (none) | The model id, from the provider's model list. Required with `AI_PROVIDER`, as model names change often |
+| `AI_SHARE_KEY` | `false` | `true`: dashboard users without a key of their own, and application keys, may use the server's `AI_API_KEY` |
+| `AI_KEYS_SECRET` | (none) | Lets dashboard users save their own AI key, encrypted with this secret. At least 32 random characters (`openssl rand -hex 32`). Changing it makes saved keys unreadable. Not allowed together with `ALLOW_SHELL_JOBS=true` |
+| `AI_REQUESTS_PER_MINUTE` | `5` | Requests to the provider a minute with one key (one question takes 2 or more). Over it, a question waits its turn. Gemini's free tier allows 5 for some models; `0` means no limit, and 1 is refused (a question could not finish) |
+| `AI_BASE_URL` | (provider's own) | Another address for the provider's API, e.g. a proxy, or a fake one in tests: for Gemini and OpenAI with the version (`https://.../v1beta`, `https://.../v1`), for Claude without it (`/v1/messages` is added). Users' own keys for the same provider go there too (`AI_PROVIDER`; Gemini if that is not set); other providers' keys never do. Must be https, except to this machine, as the key goes with every request |
 | `ALLOW_SHELL_JOBS` | `false` | Set to `true` to allow shell jobs. They run commands on this machine, so only enable this when the API is not reachable by others |
 
 ## Project structure
@@ -409,6 +482,7 @@ The scheduler does what anyone who can reach its API tells it to. Keep that in m
 cmd/local-scheduler/   main.go: reads config, wires everything, handles shutdown
 internal/job/          what a job is: model, validation, next-run calculation
 internal/store/        SQLite storage: jobs, run history, migrations, crash recovery
+internal/keybox/       encrypts the AI keys users save
 internal/scheduler/    the loop that starts due jobs
 internal/runner/       executes one run: HTTP request or shell command
 internal/api/          HTTP handlers, keys, users, audit, and the OpenAPI spec

@@ -576,3 +576,128 @@ func TestSecondOpenIsRefused(t *testing.T) {
 	}
 	again.Close()
 }
+
+func TestStatsSortAndLimit(t *testing.T) {
+	s, _ := openTemp(t)
+	base := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
+	slow := addSpec(t, s, func(sp *job.Spec) { sp.Name = "slow" })
+	flaky := addSpec(t, s, func(sp *job.Spec) { sp.Name = "flaky" })
+	finishOne(t, s, slow, base, job.StatusSuccess, 1, 900)
+	for i := range 3 {
+		finishOne(t, s, flaky, base.Add(time.Duration(i)*time.Minute), job.StatusFailed, 1, 10)
+	}
+	top := func(sort string) StatRow {
+		t.Helper()
+		rows, err := s.Stats(StatsFilter{GroupBy: "job", Sort: sort, Limit: 1})
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("sort %s: %+v %v", sort, rows, err)
+		}
+		return rows[0]
+	}
+	if r := top("totalMs"); r.JobName != "slow" || r.AvgMs != 900 {
+		t.Fatalf("most time: %+v", r)
+	}
+	if r := top("failures"); r.JobName != "flaky" || r.Failures != 3 || r.AvgMs != 10 {
+		t.Fatalf("most failures: %+v", r)
+	}
+	if r := top("runs"); r.JobName != "flaky" {
+		t.Fatalf("most runs: %+v", r)
+	}
+	// A deleted job keeps its usage but has no name.
+	s.Delete(slow.ID)
+	if r := top("avgMs"); r.JobID != slow.ID || r.JobName != "" {
+		t.Fatalf("deleted job: %+v", r)
+	}
+	if _, err := s.Stats(StatsFilter{Sort: "drop table"}); err == nil {
+		t.Fatal("bad sort accepted")
+	}
+}
+
+func TestSnapshot(t *testing.T) {
+	s, _ := openTemp(t)
+	now := time.Now().UTC()
+	busy := addSpec(t, s, func(sp *job.Spec) { sp.Name = "busy" })
+	waiting := addSpec(t, s, func(sp *job.Spec) { sp.Name = "waiting" })
+	paused := addSpec(t, s, func(sp *job.Spec) { sp.Name = "paused" })
+	if _, err := s.Update(paused.ID, func(j *job.Job) error { j.Enabled = false; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartRun(busy.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := s.StartRun(waiting.ID, now)
+	retryAt := now.Add(time.Minute)
+	if err := s.RetryRun(waiting.ID, job.Run{ID: id, StartedAt: now, FinishedAt: now, Attempts: 1, RetryAt: &retryAt}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.Snapshot(0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Jobs != 3 || snap.Paused != 1 || snap.RunningCount != 1 || snap.RetryingCount != 1 {
+		t.Fatalf("counts: %+v", snap)
+	}
+	if len(snap.Running) != 1 || snap.Running[0].JobName != "busy" || snap.Running[0].App != "default" {
+		t.Fatalf("running: %+v", snap.Running)
+	}
+	if len(snap.Retrying) != 1 || snap.Retrying[0].RetryAt == nil || !snap.Retrying[0].RetryAt.Equal(retryAt.Truncate(time.Millisecond)) {
+		t.Fatalf("retrying: %+v", snap.Retrying)
+	}
+	if len(snap.Next) != 2 {
+		t.Fatalf("next (paused job left out): %+v", snap.Next)
+	}
+	if snap, _ := s.Snapshot(999, 10); snap.Jobs != 0 || len(snap.Running) != 0 || len(snap.Next) != 0 {
+		t.Fatalf("other app: %+v", snap)
+	}
+}
+
+func TestSnapshotCapsLists(t *testing.T) {
+	s, _ := openTemp(t)
+	j := addSpec(t, s, func(*job.Spec) {})
+	for range snapshotListMax + 5 {
+		if _, err := s.StartRun(j.ID, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap, err := s.Snapshot(0, 10)
+	if err != nil || snap.RunningCount != snapshotListMax+5 || len(snap.Running) != snapshotListMax {
+		t.Fatalf("count %d, listed %d, %v", snap.RunningCount, len(snap.Running), err)
+	}
+}
+
+func TestClearRuns(t *testing.T) {
+	s, _ := openTemp(t)
+	base := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
+	a := addSpec(t, s, func(sp *job.Spec) { sp.Name = "a" })
+	b := addSpec(t, s, func(sp *job.Spec) { sp.Name = "b" })
+	for i := range 3 {
+		at := base.Add(time.Duration(i) * time.Hour)
+		finishOne(t, s, a, at, job.StatusFailed, 1, 10)
+		finishOne(t, s, a, at, job.StatusSuccess, 1, 10)
+		finishOne(t, s, b, at, job.StatusSuccess, 1, 10)
+	}
+	running, _ := s.StartRun(a.ID, base)
+	count := func(id string) int { runs, _ := s.Runs(id, 100); return len(runs) }
+
+	// Failed runs of a, before the last hour.
+	if n, err := s.ClearRuns(ClearFilter{JobID: a.ID, Status: job.StatusFailed, Before: base.Add(2 * time.Hour)}); err != nil || n != 2 {
+		t.Fatalf("failed before: %d %v", n, err)
+	}
+	if count(a.ID) != 5 || count(b.ID) != 3 { // a: 1 failed + 3 success + the running one
+		t.Fatalf("left: a %d b %d", count(a.ID), count(b.ID))
+	}
+	// Everything finished; the running run stays, and usage counts too.
+	if n, _ := s.ClearRuns(ClearFilter{}); n != 7 {
+		t.Fatalf("all: %d", n)
+	}
+	runs, _ := s.Runs(a.ID, 10)
+	if len(runs) != 1 || runs[0].ID != running || count(b.ID) != 0 {
+		t.Fatalf("running run must stay: %+v", runs)
+	}
+	if rows, _ := s.Stats(StatsFilter{}); rows[0].Runs != 9 {
+		t.Fatalf("usage was cleared: %+v", rows)
+	}
+	if n, _ := s.ClearRuns(ClearFilter{AppID: 999}); n != 0 {
+		t.Fatalf("other app: %d", n)
+	}
+}

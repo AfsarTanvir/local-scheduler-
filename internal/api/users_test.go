@@ -60,6 +60,22 @@ func TestPasswordHash(t *testing.T) {
 	}
 }
 
+// The dummy hash must cost as much to check as a real one, or the time a
+// login takes tells whether the email exists.
+func TestDummyHashLooksReal(t *testing.T) {
+	h, err := HashPassword("secret password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, dummy := strings.Split(h, "$"), strings.Split(dummyHash, "$")
+	if len(dummy) != 4 || dummy[0] != real[0] || dummy[1] != real[1] || len(dummy[2]) != len(real[2]) || len(dummy[3]) != len(real[3]) {
+		t.Fatalf("dummy hash %q is not like a real one %q", dummyHash, h)
+	}
+	if checkPassword(dummyHash, "") || checkPassword(dummyHash, "not a real password") {
+		t.Fatal("a password matches the dummy hash")
+	}
+}
+
 func TestLoginAndRoles(t *testing.T) {
 	h, _ := usersServer(t)
 	anon := &browser{t: t, h: h}
@@ -107,6 +123,11 @@ func TestLoginAndRoles(t *testing.T) {
 		{"GET", "/applications/x/signing-secret", ""},
 		{"GET", "/me/signing-secret", ""},
 		{"POST", "/users/1/password", `{"password":"take over the owner"}`},
+		// Names that look like a route viewers may use.
+		{"PUT", "/codes/password", validJob},
+		{"DELETE", "/codes/password", ""},
+		{"DELETE", "/schedules/password", ""},
+		{"DELETE", "/applications/password", ""},
 	} {
 		if rec := viewer.send(r.method, r.path, r.body, true); rec.Code != http.StatusForbidden {
 			t.Errorf("viewer %s %s: %d", r.method, r.path, rec.Code)

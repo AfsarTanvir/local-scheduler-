@@ -239,6 +239,11 @@ paths:
         - { name: job, in: query, schema: { type: string } }
         - $ref: "#/components/parameters/From"
         - $ref: "#/components/parameters/To"
+        - name: sort
+          in: query
+          description: Biggest first by this measure, e.g. groupBy=job&sort=failures&limit=10 for the 10 jobs that failed most.
+          schema: { type: string, enum: [runs, failures, retries, totalMs, maxMs, avgMs] }
+        - { name: limit, in: query, description: Only the first rows (all when left out), schema: { type: integer, minimum: 1, maximum: 500 } }
       responses:
         "200":
           description: Rows
@@ -252,15 +257,137 @@ paths:
                     app: { type: string }
                     hour: { type: string, format: date-time }
                     jobId: { type: string }
+                    jobName: { type: string, description: "With groupBy=job; empty when the job was deleted" }
                     runs: { type: integer }
                     failures: { type: integer }
                     retries: { type: integer }
                     totalMs: { type: integer }
                     maxMs: { type: integer }
+                    avgMs: { type: integer, description: totalMs / runs }
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
 
+  /status:
+    get:
+      operationId: status
+      summary: What is going on now
+      description: Runs in progress, runs waiting to retry, job and paused counts, and the next jobs due. An application key sees its own application only.
+      parameters:
+        - { name: app, in: query, schema: { type: string } }
+        - { name: next, in: query, description: How many upcoming jobs to list, schema: { type: integer, minimum: 1, maximum: 100, default: 10 } }
+      responses:
+        "200":
+          description: Snapshot
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  jobs: { type: integer }
+                  paused: { type: integer }
+                  runningCount: { type: integer }
+                  retryingCount: { type: integer }
+                  running: { type: array, description: The oldest 50, items: { $ref: "#/components/schemas/NowRun" } }
+                  retrying: { type: array, description: The oldest 50, items: { $ref: "#/components/schemas/NowRun" } }
+                  next:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        jobId: { type: string }
+                        jobName: { type: string }
+                        app: { type: string }
+                        nextRunAt: { type: string, format: date-time }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+
+  /assistant:
+    post:
+      operationId: assistant
+      summary: Ask the AI assistant about usage and state
+      description: >
+        The assistant answers with tools that see only what the caller may see, proposes changes
+        (never makes them: see actions), and sends
+        only names, times and numbers to the AI provider (never URLs, headers, bodies, run output,
+        error text, or emails other than one the asker typed). Viewers may ask, not change. A dashboard user's own
+        AI key is used if they saved one (/me/ai-key), else the server's if the caller may use it.
+        Off (503 assistant_off) if neither is possible.
+        At most 3 questions a minute per caller, and AI_REQUESTS_PER_MINUTE provider requests per key.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [messages]
+              properties:
+                timezone: { type: string, description: "The asker's IANA time zone, e.g. Asia/Dhaka: \"today\" means their today. Default UTC, also used when the name is unknown here" }
+                messages:
+                  type: array
+                  maxItems: 20
+                  description: The conversation so far, oldest first, ending with the question. Leading answers are ignored.
+                  items:
+                    type: object
+                    required: [role, text]
+                    properties:
+                      role: { type: string, enum: [user, assistant] }
+                      text: { type: string, description: "Questions: up to 2000 characters; answers: up to 8000" }
+      responses:
+        "200":
+          description: The answer
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  answer: { type: string }
+                  tools: { type: array, items: { type: string }, description: Tools the assistant used }
+                  actions:
+                    type: array
+                    description: >
+                      Changes the assistant proposes. Nothing is done: to make one, send its method, path
+                      and body (adding "password" when needsPassword) with the caller's own credentials;
+                      the header X-Assistant-Proposal: <token> marks it in the audit log as ai:<actor>
+                      (that caller, method and path only, once, within 15 minutes).
+                    items:
+                      type: object
+                      properties:
+                        kind: { type: string }
+                        summary: { type: string, description: Written by the server from what it found }
+                        method: { type: string }
+                        path: { type: string }
+                        body: { type: object }
+                        needsPassword: { type: boolean }
+                        danger: { type: boolean, description: "Cannot be undone, or gives access" }
+                        token: { type: string }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { description: "The user has to save an AI key first (ai_key_missing), or again (ai_key_unreadable)", $ref: "#/components/responses/Error" }
+        "422": { description: The provider refused to answer, $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "502": { description: "The provider failed, refused the key (assistant_key), reports a billing problem (assistant_billing), does not know the model (assistant_model), refused the request sent with your own key (assistant_request, with its reason) or the assistant needed too many steps", $ref: "#/components/responses/Error" }
+        "503": { description: "Off (assistant_off) or the provider is busy or out of quota (assistant_busy), or the scheduler is stopping (shutting_down)", $ref: "#/components/responses/Error" }
+        "504": { $ref: "#/components/responses/Error" }
+
   /runs:
+    delete:
+      operationId: clearRuns
+      summary: Clear finished runs from the history
+      description: Runs in progress or waiting to retry, and usage counts, are kept. Without app, job, status or before, all=true is required. An unknown, empty or repeated parameter is refused (invalid_parameter), so a mistake never deletes more than was meant. An application key clears only its own application's runs.
+      parameters:
+        - { name: app, in: query, schema: { type: string } }
+        - { name: job, in: query, description: A job id, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [success, failed] } }
+        - { name: before, in: query, description: Started before (RFC 3339), schema: { type: string, format: date-time } }
+        - { name: all, in: query, schema: { type: boolean } }
+      responses:
+        "200":
+          description: How many were deleted
+          content:
+            application/json:
+              schema: { type: object, properties: { deleted: { type: integer } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
     get:
       operationId: findRuns
       summary: Runs across jobs, newest first
@@ -343,6 +470,7 @@ paths:
       responses:
         "200": { description: Logged in }
         "401": { $ref: "#/components/responses/Error" }
+        "403": { description: "Sent by a browser without the header X-Requested-By (csrf)", $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
 
   /logout:
@@ -457,6 +585,63 @@ paths:
                 properties:
                   admin: { type: boolean }
                   app: { type: string, description: Application new jobs go to }
+                  assistant: { type: boolean, description: "The assistant can be used, perhaps after saving an AI key" }
+                  aiKeys: { type: boolean, description: The caller can save an AI key of their own }
+
+  /me/ai-key:
+    get:
+      operationId: getAIKey
+      summary: The logged-in user's own AI key, without the key itself
+      responses:
+        "200": { $ref: "#/components/responses/AIKey" }
+        "403": { description: Not a dashboard user, $ref: "#/components/responses/Error" }
+        "503": { description: "Users' own keys are off (ai_keys_off)", $ref: "#/components/responses/Error" }
+    put:
+      operationId: putAIKey
+      summary: Save or change the user's own AI key
+      description: Stored encrypted, used only for this user's questions, never returned. Viewers may too.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider, model]
+              properties:
+                provider: { type: string, enum: [gemini, claude, openai] }
+                model: { type: string, description: A model id from the provider's list }
+                key: { type: string, description: "Leave out to keep the saved key (same provider only)" }
+      responses:
+        "200": { $ref: "#/components/responses/AIKey" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { description: The saved key was changed or deleted meanwhile, $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteAIKey
+      summary: Delete the user's own AI key
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+
+  /me/ai-key/test:
+    post:
+      operationId: testAIKey
+      summary: Try the saved key with one short request, sent like a real question
+      description: At most 3 tests a minute.
+      responses:
+        "200":
+          description: The key works
+          content:
+            application/json:
+              schema: { type: object, properties: { ok: { type: boolean } } }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
+        "502": { description: "The provider failed, refused the key (assistant_key), reports a billing problem (assistant_billing), does not know the model (assistant_model) or refused the request (assistant_request, with its reason)", $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+        "504": { $ref: "#/components/responses/Error" }
 
   /applications:
     get:
@@ -776,6 +961,25 @@ components:
       schema: { $ref: "#/components/schemas/Code" }
 
   responses:
+    AIKey:
+      description: What is saved
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              key:
+                type: object
+                nullable: true
+                description: null when none is saved
+                properties:
+                  provider: { type: string }
+                  model: { type: string }
+                  last4: { type: string, description: The key's last 4 characters }
+                  updatedAt: { type: string, format: date-time }
+                  readable: { type: boolean, description: "false: the server's secret changed, save the key again" }
+              serverKey: { type: boolean, description: "Without a key of their own, the server's is used" }
+              providers: { type: array, items: { type: string } }
     Error:
       description: Error
       content:
@@ -783,6 +987,16 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
 
   schemas:
+    NowRun:
+      type: object
+      properties:
+        runId: { type: integer }
+        jobId: { type: string }
+        jobName: { type: string }
+        app: { type: string }
+        startedAt: { type: string, format: date-time }
+        attempts: { type: integer }
+        retryAt: { type: string, format: date-time, description: Set while waiting to retry }
     User:
       type: object
       properties:
@@ -889,7 +1103,7 @@ components:
     HTTPTarget:
       type: object
       required: [url]
-      description: Required when type is http. Any 2xx response is a success.
+      description: Required when type is http. Any 2xx response is a success once its whole body has arrived.
       properties:
         url: { type: string, format: uri, example: "http://my-app:5000/backup" }
         method:
@@ -907,7 +1121,8 @@ components:
       description: |
         Required when type is shell. Runs with `sh -c` (Linux/macOS) or `cmd /C` (Windows).
         A non-zero exit code is a failure. Only allowed when the server runs with
-        ALLOW_SHELL_JOBS=true.
+        ALLOW_SHELL_JOBS=true. The command gets the server's environment without
+        API_KEY, ADMIN_PASSWORD, AI_API_KEY and AI_KEYS_SECRET.
       properties:
         command: { type: string, example: "echo hello" }
 

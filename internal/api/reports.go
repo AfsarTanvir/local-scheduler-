@@ -1,7 +1,10 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -98,7 +101,23 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_group", `groupBy must be "app", "job" or "hour"`)
 		return
 	}
-	rows, err := s.store.Stats(store.StatsFilter{AppID: appID, JobID: r.URL.Query().Get("job"), From: from, To: to, GroupBy: group})
+	sort := r.URL.Query().Get("sort")
+	switch sort {
+	case "", "runs", "failures", "retries", "totalMs", "maxMs", "avgMs":
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_sort", "sort must be runs, failures, retries, totalMs, maxMs or avgMs")
+		return
+	}
+	n := 0
+	if v := r.URL.Query().Get("limit"); v != "" {
+		var err error
+		if n, err = strconv.Atoi(v); err != nil || n < 1 || n > 500 {
+			writeError(w, http.StatusBadRequest, "invalid_limit", "limit must be a number from 1 to 500")
+			return
+		}
+	}
+	rows, err := s.store.Stats(store.StatsFilter{AppID: appID, JobID: r.URL.Query().Get("job"), From: from, To: to,
+		GroupBy: group, Sort: sort, Limit: n})
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -156,4 +175,101 @@ func (s *Server) auditLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, entries)
+}
+
+// status returns what is going on now: runs in progress, runs waiting to
+// retry, paused jobs and the next jobs due (?next=, 1 to 100, default 10).
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	appID, ok := s.appFilter(w, r)
+	if !ok {
+		return
+	}
+	next := 10
+	if v := r.URL.Query().Get("next"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 || n > 100 {
+			writeError(w, http.StatusBadRequest, "invalid_next", "next must be a number from 1 to 100")
+			return
+		}
+		next = n
+	}
+	snap, err := s.store.Snapshot(appID, next)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
+// clearRuns deletes finished runs: ?app=, ?job= (an id), ?status=success or
+// failed, ?before= (RFC 3339). With none of them, all=true is required, so a
+// bare DELETE /runs can't wipe everything by mistake. Runs in progress or
+// waiting to retry, and usage counts, are kept.
+//
+// A parameter that is unknown, empty or given twice is refused: ignoring it
+// would delete more than was asked for.
+func (s *Server) clearRuns(w http.ResponseWriter, r *http.Request) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_parameter", "the query string cannot be read: "+err.Error())
+		return
+	}
+	for name, values := range q {
+		if !slices.Contains([]string{"app", "job", "status", "before", "all"}, name) {
+			writeError(w, http.StatusBadRequest, "invalid_parameter", fmt.Sprintf("unknown parameter %q; use app, job, status, before or all", name))
+			return
+		}
+		if len(values) != 1 || values[0] == "" {
+			writeError(w, http.StatusBadRequest, "invalid_parameter", name+" must be given once, with a value")
+			return
+		}
+	}
+	if q.Has("all") && q.Get("all") != "true" {
+		writeError(w, http.StatusBadRequest, "invalid_parameter", "all can only be true")
+		return
+	}
+	appID, ok := s.appFilter(w, r)
+	if !ok {
+		return
+	}
+	f := store.ClearFilter{AppID: appID, Status: job.Status(q.Get("status"))}
+	switch f.Status {
+	case "", job.StatusSuccess, job.StatusFailed:
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_status", "status must be success or failed")
+		return
+	}
+	if id := q.Get("job"); id != "" {
+		j, err := s.store.Get(id)
+		if err == nil && !callerOf(r).admin && j.AppID != callerOf(r).appID {
+			err = store.ErrNotFound
+		}
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		f.JobID = id
+		auditApp(r, j.AppID)
+	}
+	if v := q.Get("before"); v != "" {
+		t, err := time.Parse(time.RFC3339, v)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_time", "before must be an RFC 3339 time, e.g. 2026-10-04T00:00:00Z")
+			return
+		}
+		f.Before = t
+	}
+	if q.Get("app") == "" && f.JobID == "" && f.Status == "" && f.Before.IsZero() && q.Get("all") != "true" {
+		writeError(w, http.StatusBadRequest, "filter_required", "give app, job, status or before, or all=true to clear every finished run")
+		return
+	}
+	if appID != 0 {
+		auditApp(r, appID)
+	}
+	n, err := s.store.ClearRuns(f)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int64{"deleted": n})
 }

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Browser test of the dashboard: builds the server from this checkout, starts
-# it with a fresh database and headless Chrome, and runs ui_check.mjs.
+# it with a fresh database, headless Chrome and a fake AI provider, and
+# runs ui_check.mjs.
 #
 #   ./scripts/e2e/ui.sh
 #
@@ -14,6 +15,7 @@ ROOT=$(cd "$HERE/../.." && pwd)
 WORK=$(mktemp -d)
 PORT=${E2E_PORT:-18300}
 DEBUG_PORT=${E2E_DEBUG_PORT:-19333}
+AI_PORT=${E2E_AI_PORT:-18301}
 SHOTS=${UI_SHOTS:-$WORK/shots}
 mkdir -p "$SHOTS"
 
@@ -29,6 +31,10 @@ if [ -z "$CHROME" ]; then
 fi
 
 (cd "$ROOT" && go build -o "$WORK/scheduler" ./cmd/local-scheduler) || exit 1
+# The assistant talks to a fake Gemini, so no key or quota is needed.
+node "$HERE/fake_gemini.mjs" "$AI_PORT" >"$WORK/ai.log" 2>&1 &
+AP=$!
+AI_REQUESTS_PER_MINUTE=0 AI_KEYS_SECRET=ui-check-secret-0123456789-0123456789 AI_PROVIDER=gemini AI_API_KEY=fake AI_MODEL=fake AI_BASE_URL=http://127.0.0.1:$AI_PORT \
 API_KEY=ui-admin ADMIN_EMAIL=owner@ui.test ADMIN_PASSWORD='ui check password 1' \
 	LISTEN_ADDR=127.0.0.1:$PORT DB_PATH=$WORK/scheduler.db "$WORK/scheduler" >"$WORK/server.log" 2>&1 &
 SP=$!
@@ -37,7 +43,7 @@ SP=$!
 	--remote-allow-origins="http://127.0.0.1:$DEBUG_PORT" about:blank >"$WORK/chrome.log" 2>&1 &
 CP=$!
 cleanup() {
-	kill "$SP" "$CP" 2>/dev/null
+	kill "$SP" "$CP" "$AP" 2>/dev/null
 	wait 2>/dev/null
 	# Chrome's helper processes can write to its profile for a moment after
 	# it is stopped; delete until the folder stays gone.
@@ -59,9 +65,14 @@ curl -s "${A[@]}" -o /dev/null -X POST "localhost:$PORT/users" -d '{"email":"vie
 
 node "$HERE/ui_check.mjs" "$DEBUG_PORT" "http://127.0.0.1:$PORT" "$SHOTS"
 STATUS=$?
-if grep -q 'level=ERROR' "$WORK/server.log"; then
+if grep -q ' ERROR ' "$WORK/server.log"; then
 	echo "FAIL  errors in the server log:"
-	grep 'level=ERROR' "$WORK/server.log"
+	grep ' ERROR ' "$WORK/server.log"
+	STATUS=1
+fi
+# The keys the test saved must not be readable in the log or the database.
+if grep -aq 'uicheckkey' "$WORK"/server.log "$WORK"/scheduler.db*; then
+	echo "FAIL  a user's AI key is in the log or, unencrypted, in the database"
 	STATUS=1
 fi
 exit $STATUS

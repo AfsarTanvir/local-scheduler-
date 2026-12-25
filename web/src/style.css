@@ -83,6 +83,7 @@ button.danger { color: var(--critical); }
 button.link { border: 0; padding: 0; color: var(--accent); background: none; }
 .actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
 td.actions { margin: 0; }
+.report[aria-busy="true"] { opacity: 0.5; }
 .error { background: color-mix(in srgb, var(--critical) 12%, transparent); color: var(--critical); border-radius: 6px; padding: 8px 10px; margin-bottom: 12px; }
 .notice { background: color-mix(in srgb, var(--accent) 12%, transparent); border-radius: 6px; padding: 10px; margin-bottom: 12px; }
 
@@ -122,3 +123,21 @@ textarea { font: inherit; color: var(--text-primary); background: var(--surface-
 .newjob input, .newjob select { min-width: 0; }
 .newjob .preview { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; margin-bottom: 12px; }
 .newjob .preview ol { margin: 0; padding-left: 20px; display: flex; flex-wrap: wrap; gap: 4px 24px; }
+
+/* Assistant */
+.chat { display: flex; flex-direction: column; gap: 10px; min-height: 240px; max-height: 60vh; overflow-y: auto; }
+.chat .turn { display: flex; flex-direction: column; max-width: 80%; gap: 2px; }
+.chat .turn.user { align-self: flex-end; align-items: flex-end; }
+.chat .bubble { white-space: pre-wrap; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-0); }
+.chat .turn.user .bubble { background: var(--accent); color: #fff; border-color: var(--accent); }
+.chat .examples { display: flex; flex-wrap: wrap; gap: 8px; }
+.aikey { margin-bottom: 10px; }
+.aikey .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.aikey .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; margin: 12px 0; }
+.aikey .grid input, .aikey .grid select { min-width: 0; }
+.ask { display: flex; gap: 8px; align-items: flex-end; margin-top: 10px; }
+.ask textarea { flex: 1; }
+.chat .action { margin-top: 6px; padding: 8px 10px; border: 1px solid var(--accent); border-radius: 8px; display: flex; flex-direction: column; gap: 6px; }
+.chat .action.danger { border-color: var(--critical); }
+.chat .action .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.chat .action code { user-select: all; word-break: break-all; }

@@ -141,3 +141,98 @@ func TestAuditLog(t *testing.T) {
 		t.Error("GET requests logged")
 	}
 }
+
+func TestStatsSortAndStatus(t *testing.T) {
+	send, x, _ := reportServer(t)
+	var rows []struct{ App, JobName string }
+	rec := send("GET", "/stats?groupBy=job&sort=failures&limit=1", "admin", "")
+	json.Unmarshal(rec.Body.Bytes(), &rows)
+	if rec.Code != 200 || len(rows) != 1 || rows[0].JobName != "j" {
+		t.Fatalf("top job: %d %s", rec.Code, rec.Body)
+	}
+	for _, q := range []string{"sort=name", "limit=0", "limit=501"} {
+		if rec := send("GET", "/stats?"+q, "admin", ""); rec.Code != 400 {
+			t.Errorf("%s: %d", q, rec.Code)
+		}
+	}
+	var snap store.Snapshot
+	rec = send("GET", "/status", x, "")
+	json.Unmarshal(rec.Body.Bytes(), &snap)
+	if rec.Code != 200 || snap.Jobs != 1 || len(snap.Next) != 1 || snap.Next[0].App != "x" {
+		t.Fatalf("app status: %d %s", rec.Code, rec.Body)
+	}
+	json.Unmarshal(send("GET", "/status", "admin", "").Body.Bytes(), &snap)
+	if snap.Jobs != 2 {
+		t.Fatalf("admin status: %+v", snap)
+	}
+	if rec := send("GET", "/status?app=y", x, ""); rec.Code != 403 {
+		t.Fatalf("other app: %d", rec.Code)
+	}
+	if rec := send("GET", "/status?next=0", "admin", ""); rec.Code != 400 {
+		t.Fatalf("next=0: %d", rec.Code)
+	}
+	if rec := send("GET", "/status", "", ""); rec.Code != 401 {
+		t.Fatalf("no key: %d", rec.Code)
+	}
+}
+
+func TestClearRuns(t *testing.T) {
+	send, x, y := reportServer(t) // one successful run each in x and y
+	type res struct{ Deleted int }
+	clear := func(path, key string) (int, int) {
+		t.Helper()
+		rec := send("DELETE", path, key, "")
+		var r res
+		json.Unmarshal(rec.Body.Bytes(), &r)
+		return rec.Code, r.Deleted
+	}
+	if code, _ := clear("/runs", "admin"); code != http.StatusBadRequest {
+		t.Fatalf("no filter: %d", code)
+	}
+	if code, _ := clear("/runs?status=running", "admin"); code != http.StatusBadRequest {
+		t.Fatalf("running: %d", code)
+	}
+	if code, _ := clear("/runs?before=yesterday", "admin"); code != http.StatusBadRequest {
+		t.Fatalf("bad time: %d", code)
+	}
+	if code, _ := clear("/runs?app=y", x); code != http.StatusForbidden {
+		t.Fatalf("x clears y: %d", code)
+	}
+	// Ignoring any of these would delete more than was asked for.
+	for _, query := range []string{"app=y&job=", "status=success&from=2026-12-24T00:00:00Z", "app=&status=success", "status=success&before=",
+		"app=y&app=x", "status=success&all=false", "all=", "all=true&limit=1", "app=y&job=%zz", "app=y;job=1"} {
+		if code, n := clear("/runs?"+query, "admin"); code != http.StatusBadRequest || n != 0 {
+			t.Errorf("%s: %d, %d deleted", query, code, n)
+		}
+	}
+	// y's job id, used with x's key: not found.
+	var yRuns []struct{ JobID string }
+	json.Unmarshal(send("GET", "/runs", y, "").Body.Bytes(), &yRuns)
+	if code, _ := clear("/runs?job="+yRuns[0].JobID, x); code != http.StatusNotFound {
+		t.Fatalf("x clears y's job: %d", code)
+	}
+	// x's key without a filter needs all=true, and clears only x's runs.
+	if code, _ := clear("/runs", x); code != http.StatusBadRequest {
+		t.Fatalf("x no filter: %d", code)
+	}
+	if code, n := clear("/runs?all=true", x); code != 200 || n != 1 {
+		t.Fatalf("x all: %d %d", code, n)
+	}
+	if code, n := clear("/runs?job="+yRuns[0].JobID+"&status=success", "admin"); code != 200 || n != 1 {
+		t.Fatalf("admin y's job: %d %d", code, n)
+	}
+	var left []any
+	json.Unmarshal(send("GET", "/runs", "admin", "").Body.Bytes(), &left)
+	if len(left) != 0 {
+		t.Fatalf("left: %v", left)
+	}
+	// Usage is kept, and the change is in the audit log.
+	var stats []struct{ Runs int }
+	json.Unmarshal(send("GET", "/stats", "admin", "").Body.Bytes(), &stats)
+	if len(stats) != 2 || stats[0].Runs != 1 {
+		t.Fatalf("usage: %+v", stats)
+	}
+	if !strings.Contains(send("GET", "/audit", "admin", "").Body.String(), "DELETE /runs") {
+		t.Fatal("not audited")
+	}
+}

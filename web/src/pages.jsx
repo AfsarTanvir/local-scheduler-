@@ -1,19 +1,26 @@
-import { Fragment, useCallback, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { del, fmtMs, fmtTime, get, post, query, toISO } from './api.js'
 import { HourlyRuns } from './chart.jsx'
 
 // useLoad runs fn now and again when deps change; reload() runs it again.
+// Only the latest load may set the state: an older, slower one would
+// otherwise show data for settings that are no longer selected.
 function useLoad(fn, deps) {
   const [state, setState] = useState({ data: null, error: null, loading: true })
+  const latest = useRef(0)
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const load = useCallback(() => {
+    const n = ++latest.current
     setState((s) => ({ ...s, loading: true }))
     fn().then(
-      (data) => setState({ data, error: null, loading: false }),
-      (error) => setState({ data: null, error, loading: false }),
+      (data) => n === latest.current && setState({ data, error: null, loading: false }),
+      (error) => n === latest.current && setState({ data: null, error, loading: false }),
     )
   }, deps)
-  useEffect(load, [load])
+  useEffect(() => {
+    load()
+    return () => { latest.current++ } // answers after unmount or a deps change are dropped
+  }, [load])
   return { ...state, reload: load }
 }
 
@@ -78,14 +85,49 @@ export function Login({ onLogin }) {
 
 // ---------- Overview
 
+const ranges = { '24h': ['last 24 h', 24], '7d': ['last 7 days', 24 * 7], '30d': ['last 30 days', 24 * 30] }
+const topSorts = { totalMs: 'Most time', failures: 'Most failures', runs: 'Most runs', maxMs: 'Slowest run' }
+
 export function Overview() {
-  const since = new Date(Date.now() - 23 * 3600e3) // 24 hours, the current one last
-  since.setMinutes(0, 0, 0)
-  const from = since.toISOString().replace(/\.\d{3}Z$/, 'Z')
-  const stats = useLoad(() => Promise.all([get('/stats' + query({ groupBy: 'hour', from })), get('/stats' + query({ from })), get('/jobs')]), [])
-  if (stats.error) return <Problem error={stats.error} />
-  if (!stats.data) return <div className="muted">Loading…</div>
-  const [hourly, perApp, jobs] = stats.data
+  const [range, setRange] = useState('24h')
+  const [sort, setSort] = useState('totalMs')
+  // The window is worked out on each load, so Refresh moves it to now.
+  const stats = useLoad(() => {
+    const since = new Date(Date.now() - 23 * 3600e3) // 24 hours, the current one last
+    since.setMinutes(0, 0, 0)
+    const iso = (d) => d.toISOString().replace(/\.\d{3}Z$/, 'Z')
+    const from = iso(since)
+    const rangeFrom = iso(new Date(since.getTime() - (ranges[range][1] - 24) * 3600e3))
+    return Promise.all([
+      since, ranges[range][0],
+      get('/stats' + query({ groupBy: 'hour', from })), get('/stats' + query({ from: rangeFrom })), get('/jobs'),
+      get('/status'), get('/stats' + query({ groupBy: 'job', from: rangeFrom, sort, limit: 10 })),
+    ])
+  }, [range, sort])
+  return (
+    <>
+      <h1>Overview</h1>
+      <div className="filters">
+        <label>Range <select aria-label="Range" value={range} onChange={(e) => setRange(e.target.value)}>
+          {Object.entries(ranges).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}
+        </select></label>
+        <button onClick={stats.reload}>Refresh</button>
+      </div>
+      <Problem error={stats.error} />
+      {stats.loading && !stats.data && <div className="muted">Loading…</div>}
+      {stats.data && (
+        <div className="report" aria-busy={stats.loading}>
+          <OverviewReport data={stats.data} sort={sort} onSort={setSort} />
+        </div>
+      )}
+    </>
+  )
+}
+
+// OverviewReport shows one load of the Overview. The range's name comes with
+// the data: while another range loads, the old numbers keep their old name.
+function OverviewReport({ data, sort, onSort }) {
+  const [since, label, hourly, perApp, jobs, now, top] = data
 
   const hours = []
   for (let i = 0; i < 24; i++) {
@@ -98,49 +140,100 @@ export function Overview() {
   const runs = perApp.reduce((n, r) => n + r.runs, 0)
   const failures = perApp.reduce((n, r) => n + r.failures, 0)
   const broken = jobs.filter((j) => j.failStreak >= 3)
+  const busiest = [...perApp].sort((a, b) => b.totalMs - a.totalMs)
 
   return (
     <>
-      <h1>Overview</h1>
       <div className="tiles">
-        <Tile label="Jobs" value={jobs.length} sub={`${jobs.filter((j) => !j.enabled).length} paused`} />
-        <Tile label="Runs, last 24 h" value={runs} />
-        <Tile label="Failed runs, last 24 h" value={failures} sub={runs ? `${((failures / runs) * 100).toFixed(1)}%` : ''} />
+        <Tile label="Jobs" value={now.jobs} sub={`${now.paused} paused`} />
+        <Tile label="Running now" value={now.runningCount} sub={`${now.retryingCount} waiting to retry`} />
+        <Tile label={'Runs, ' + label} value={runs} />
+        <Tile label={'Failed runs, ' + label} value={failures} sub={runs ? `${((failures / runs) * 100).toFixed(1)}%` : ''} />
         <Tile label="Failing jobs" value={broken.length} sub="3+ failures in a row" />
       </div>
       <section className="card">
-        <h2>Runs per hour</h2>
+        <h2>Runs per hour, last 24 h</h2>
         <HourlyRuns hours={hours} />
       </section>
       <div className="two">
         <section className="card">
-          <h2>Usage by application, last 24 h</h2>
+          <h2>Usage by application, {label}</h2>
           <table>
-            <thead><tr><th>Application</th><th className="num">Runs</th><th className="num">Failed</th><th className="num">Retries</th><th className="num">Avg time</th></tr></thead>
+            <thead><tr><th>Application</th><th className="num">Runs</th><th className="num">Failed</th><th className="num">Retries</th><th className="num">Total time</th><th className="num">Avg time</th></tr></thead>
             <tbody>
-              {perApp.map((r) => (
+              {busiest.map((r) => (
                 <tr key={r.app}>
                   <td>{r.app}</td><td className="num">{r.runs}</td><td className="num">{r.failures}</td>
-                  <td className="num">{r.retries}</td><td className="num">{fmtMs(Math.round(r.totalMs / r.runs))}</td>
+                  <td className="num">{r.retries}</td><td className="num">{fmtMs(r.totalMs)}</td><td className="num">{fmtMs(r.avgMs)}</td>
                 </tr>
               ))}
-              {perApp.length === 0 && <tr><td colSpan="5" className="muted">No runs yet</td></tr>}
+              {perApp.length === 0 && <tr><td colSpan="6" className="muted">No runs yet</td></tr>}
             </tbody>
           </table>
         </section>
         <section className="card">
-          <h2>Failing jobs</h2>
+          <h2>Top jobs, {label} <select aria-label="Top jobs by" value={sort} onChange={(e) => onSort(e.target.value)}>
+            {Object.entries(topSorts).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select></h2>
           <table>
-            <thead><tr><th>Job</th><th>Application</th><th className="num">In a row</th></tr></thead>
+            <thead><tr><th>Job</th><th>Application</th><th className="num">Runs</th><th className="num">Failed</th><th className="num">Total time</th><th className="num">Slowest</th></tr></thead>
             <tbody>
-              {broken.map((j) => (
-                <tr key={j.id}><td><a href={'#/jobs/' + j.id}>{j.name}</a></td><td>{j.app}</td><td className="num">{j.failStreak}</td></tr>
+              {top.map((r) => (
+                <tr key={r.jobId}>
+                  <td>{r.jobName ? <a href={'#/jobs/' + r.jobId}>{r.jobName}</a> : <span className="muted">deleted job</span>}</td>
+                  <td>{r.app}</td><td className="num">{r.runs}</td><td className="num">{r.failures}</td>
+                  <td className="num">{fmtMs(r.totalMs)}</td><td className="num">{fmtMs(r.maxMs)}</td>
+                </tr>
               ))}
-              {broken.length === 0 && <tr><td colSpan="3" className="muted">None</td></tr>}
+              {top.length === 0 && <tr><td colSpan="6" className="muted">No runs yet</td></tr>}
             </tbody>
           </table>
         </section>
       </div>
+      <div className="two">
+        <section className="card">
+          <h2>Running and retrying now</h2>
+          <table>
+            <thead><tr><th>Job</th><th>Application</th><th>Started</th><th>State</th></tr></thead>
+            <tbody>
+              {[...now.running, ...now.retrying].map((r) => (
+                <tr key={r.runId}>
+                  <td><a href={'#/jobs/' + r.jobId}>{r.jobName}</a></td><td>{r.app}</td><td>{fmtTime(r.startedAt)}</td>
+                  <td>{r.retryAt ? `retry ${r.attempts + 1} at ${fmtTime(r.retryAt)}` : 'running'}</td>
+                </tr>
+              ))}
+              {now.runningCount + now.retryingCount > now.running.length + now.retrying.length && (
+                <tr><td colSpan="4" className="muted">and {now.runningCount + now.retryingCount - now.running.length - now.retrying.length} more</td></tr>
+              )}
+              {now.runningCount + now.retryingCount === 0 && <tr><td colSpan="4" className="muted">Nothing running</td></tr>}
+            </tbody>
+          </table>
+        </section>
+        <section className="card">
+          <h2>Next to run</h2>
+          <table>
+            <thead><tr><th>Job</th><th>Application</th><th>When</th></tr></thead>
+            <tbody>
+              {now.next.map((n) => (
+                <tr key={n.jobId}><td><a href={'#/jobs/' + n.jobId}>{n.jobName}</a></td><td>{n.app}</td><td>{fmtTime(n.nextRunAt)}</td></tr>
+              ))}
+              {now.next.length === 0 && <tr><td colSpan="3" className="muted">Nothing scheduled</td></tr>}
+            </tbody>
+          </table>
+        </section>
+      </div>
+      <section className="card">
+        <h2>Failing jobs</h2>
+        <table>
+          <thead><tr><th>Job</th><th>Application</th><th className="num">In a row</th></tr></thead>
+          <tbody>
+            {broken.map((j) => (
+              <tr key={j.id}><td><a href={'#/jobs/' + j.id}>{j.name}</a></td><td>{j.app}</td><td className="num">{j.failStreak}</td></tr>
+            ))}
+            {broken.length === 0 && <tr><td colSpan="3" className="muted">None</td></tr>}
+          </tbody>
+        </table>
+      </section>
     </>
   )
 }

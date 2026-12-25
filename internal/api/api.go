@@ -6,6 +6,7 @@ package api
 import (
 	_ "embed"
 	"encoding/json"
+	"github.com/AfsarTanvir/local-scheduler-/internal/ai"
 	"net/http"
 	"net/url"
 	"slices"
@@ -40,10 +41,20 @@ type Server struct {
 
 	limiter      *limiter
 	loginLimiter *limiter
+	aiLimiter    *limiter // questions to the assistant, per caller
+	tokens       proposalTokens
 
 	// SecureCookies marks the session cookie Secure even without TLS here,
 	// for servers behind a proxy that does TLS.
 	SecureCookies bool
+
+	// AI is the assistant's model provider with the server's own key; nil
+	// when there is none. Dashboard users and application keys may use it
+	// only with ShareAI.
+	AI      ai.Provider
+	ShareAI bool
+	// UserAI lets dashboard users save their own AI key; nil when off.
+	UserAI *UserAI
 }
 
 // SetRateLimit allows each key (or address, without a key) perMinute
@@ -55,7 +66,7 @@ func (s *Server) SetRateLimit(perMinute int) {
 // New returns the API. An empty apiKey leaves the API open, which is fine
 // when only this machine can reach it.
 func New(st store.Store, sched *scheduler.Scheduler, allowShell bool, apiKey string) *Server {
-	return &Server{store: st, sched: sched, allowShell: allowShell, apiKey: apiKey, loginLimiter: newLimiter(loginsPerMinute)}
+	return &Server{store: st, sched: sched, allowShell: allowShell, apiKey: apiKey, loginLimiter: newLimiter(loginsPerMinute), aiLimiter: newLimiter(assistantPerMin)}
 }
 
 // Handler returns all routes. Method and {id} patterns need Go 1.22+.
@@ -104,7 +115,10 @@ func (s *Server) Handler() http.Handler {
 
 	// Usage, runs across jobs and the audit log, for dashboards.
 	mux.HandleFunc("GET /stats", s.requireKey(s.stats))
+	mux.HandleFunc("GET /status", s.requireKey(s.status))
+	mux.HandleFunc("POST /assistant", s.requireKey(s.assistant))
 	mux.HandleFunc("GET /runs", s.requireKey(s.findRuns))
+	mux.HandleFunc("DELETE /runs", s.requireKey(s.clearRuns))
 	mux.HandleFunc("GET /audit", s.requireKey(s.auditLog))
 
 	// Dashboard users. Login is public (rate limited per address).
@@ -118,12 +132,17 @@ func (s *Server) Handler() http.Handler {
 
 	// Whoever is calling: lets an app check its key and see its application.
 	mux.HandleFunc("GET /me", s.requireKey(s.me))
+	// A dashboard user's own AI key.
+	mux.HandleFunc("GET /me/ai-key", s.requireKey(s.userOnly(s.getAIKey)))
+	mux.HandleFunc("PUT /me/ai-key", s.requireKey(s.userOnly(s.putAIKey)))
+	mux.HandleFunc("DELETE /me/ai-key", s.requireKey(s.userOnly(s.deleteAIKey)))
+	mux.HandleFunc("POST /me/ai-key/test", s.requireKey(s.userOnly(s.testAIKey)))
 	return mux
 }
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
 	c := callerOf(r)
-	me := map[string]any{"admin": c.admin, "app": c.app}
+	me := map[string]any{"admin": c.admin, "app": c.app, "assistant": s.canUseAssistant(c), "aiKeys": s.UserAI != nil && c.userID != 0}
 	if c.user != "" {
 		role := "owner"
 		if c.viewer {
