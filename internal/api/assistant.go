@@ -32,6 +32,7 @@ const (
 	// quota. Most questions take 2 or 3 requests.
 	assistantTypicalTurns = 3
 	assistantTurnsWithin  = 90 * time.Second
+	assistantTimeout      = 2 * time.Minute // for a whole question
 )
 
 type chatTurn struct {
@@ -112,7 +113,7 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), assistantTimeout)
 	defer cancel()
 	tools := append(assistantTools(c), actionTools(c)...)
 	system := assistantPrompt(c, time.Now(), loc)
