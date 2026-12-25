@@ -34,7 +34,7 @@ fi
 # The assistant talks to a fake Gemini, so no key or quota is needed.
 node "$HERE/fake_gemini.mjs" "$AI_PORT" >"$WORK/ai.log" 2>&1 &
 AP=$!
-AI_PROVIDER=gemini AI_API_KEY=fake AI_MODEL=fake AI_BASE_URL=http://127.0.0.1:$AI_PORT \
+AI_REQUESTS_PER_MINUTE=0 AI_KEYS_SECRET=ui-check-secret-0123456789-0123456789 AI_PROVIDER=gemini AI_API_KEY=fake AI_MODEL=fake AI_BASE_URL=http://127.0.0.1:$AI_PORT \
 API_KEY=ui-admin ADMIN_EMAIL=owner@ui.test ADMIN_PASSWORD='ui check password 1' \
 	LISTEN_ADDR=127.0.0.1:$PORT DB_PATH=$WORK/scheduler.db "$WORK/scheduler" >"$WORK/server.log" 2>&1 &
 SP=$!
@@ -65,9 +65,14 @@ curl -s "${A[@]}" -o /dev/null -X POST "localhost:$PORT/users" -d '{"email":"vie
 
 node "$HERE/ui_check.mjs" "$DEBUG_PORT" "http://127.0.0.1:$PORT" "$SHOTS"
 STATUS=$?
-if grep -q 'level=ERROR' "$WORK/server.log"; then
+if grep -q ' ERROR ' "$WORK/server.log"; then
 	echo "FAIL  errors in the server log:"
-	grep 'level=ERROR' "$WORK/server.log"
+	grep ' ERROR ' "$WORK/server.log"
+	STATUS=1
+fi
+# The keys the test saved must not be readable in the log or the database.
+if grep -aq 'uicheckkey' "$WORK"/server.log "$WORK"/scheduler.db*; then
+	echo "FAIL  a user's AI key is in the log or, unencrypted, in the database"
 	STATUS=1
 fi
 exit $STATUS

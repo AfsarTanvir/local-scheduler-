@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { api, post } from './api.js'
+import { AIKey } from './aikey.jsx'
 
 // Assistant: questions about usage and state, answered from the server's
 // read-only tools. The conversation lives in this page only; each question
@@ -11,7 +12,8 @@ const examples = [
   'How many runs failed yesterday, per hour?',
 ]
 
-export function Assistant() {
+export function Assistant({ ownKeys }) {
+  const [ready, setReady] = useState(!ownKeys) // with users' own keys: is there one to use?
   const [turns, setTurns] = useState([]) // { role: 'user' | 'assistant', text, tools? }
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
@@ -50,7 +52,8 @@ export function Assistant() {
         Answers come from this scheduler's numbers. Only names, times and counts are sent to the AI provider: never URLs,
         request bodies, run output or keys. It can propose changes, but nothing changes until you press Confirm.
       </p>
-      <section className="card chat">
+      {ownKeys && <AIKey onReady={setReady} />}
+      {ready && <section className="card chat">
         {turns.length === 0 && (
           <div className="examples">
             {examples.map((q) => <button key={q} onClick={() => send(q)}>{q}</button>)}
@@ -65,9 +68,9 @@ export function Assistant() {
         ))}
         {busy && <div className="turn assistant"><div className="bubble muted">Thinking…</div></div>}
         <div ref={end} />
-      </section>
+      </section>}
       {error && <div className="error">{error.message}</div>}
-      <form className="ask" onSubmit={(e) => { e.preventDefault(); send(text) }}>
+      {ready && <form className="ask" onSubmit={(e) => { e.preventDefault(); send(text) }}>
         <textarea aria-label="Question" value={text} maxLength={2000} rows={2} placeholder="Ask about usage, failures, what is running…"
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(text) } }} />
@@ -75,7 +78,7 @@ export function Assistant() {
         {turns.length > 0 && (
           <button type="button" disabled={busy} onClick={() => { conversation.current++; setTurns([]); setError(null) }}>New conversation</button>
         )}
-      </form>
+      </form>}
     </>
   )
 }
