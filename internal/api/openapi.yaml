@@ -364,7 +364,7 @@ paths:
         "409": { description: "The user has to save an AI key first (ai_key_missing), or again (ai_key_unreadable)", $ref: "#/components/responses/Error" }
         "422": { description: The provider refused to answer, $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
-        "502": { description: "The provider failed, refused the key (assistant_key), does not know the model (assistant_model) or the assistant needed too many steps", $ref: "#/components/responses/Error" }
+        "502": { description: "The provider failed, refused the key (assistant_key), reports a billing problem (assistant_billing), does not know the model (assistant_model) or the assistant needed too many steps", $ref: "#/components/responses/Error" }
         "503": { description: "Off (assistant_off) or the provider is busy or out of quota (assistant_busy), or the scheduler is stopping (shutting_down)", $ref: "#/components/responses/Error" }
         "504": { $ref: "#/components/responses/Error" }
 
@@ -607,7 +607,7 @@ paths:
               type: object
               required: [provider, model]
               properties:
-                provider: { type: string, enum: [gemini] }
+                provider: { type: string, enum: [gemini, claude] }
                 model: { type: string, description: A model id from the provider's list }
                 key: { type: string, description: "Leave out to keep the saved key (same provider only)" }
       responses:
@@ -638,7 +638,7 @@ paths:
               schema: { type: object, properties: { ok: { type: boolean } } }
         "409": { $ref: "#/components/responses/Error" }
         "429": { $ref: "#/components/responses/Error" }
-        "502": { description: "The provider failed, refused the key (assistant_key) or does not know the model (assistant_model)", $ref: "#/components/responses/Error" }
+        "502": { description: "The provider failed, refused the key (assistant_key), reports a billing problem (assistant_billing) or does not know the model (assistant_model)", $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
         "504": { $ref: "#/components/responses/Error" }
 

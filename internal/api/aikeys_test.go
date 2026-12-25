@@ -322,3 +322,30 @@ func TestAIKeyLimitIsPerKey(t *testing.T) {
 		t.Fatalf("%d limiters in memory: unused ones should be dropped", n)
 	}
 }
+
+// Users pick their provider, and a key only ever goes to its own one.
+func TestEachProviderGetsOnlyItsOwnKeys(t *testing.T) {
+	k := newAIKeysServer(t)
+	var claudeKeys []string
+	status := http.StatusOK
+	claude := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		claudeKeys = append(claudeKeys, r.Header.Get("x-api-key")+r.Header.Get("x-goog-api-key"))
+		w.WriteHeader(status)
+		io.WriteString(w, `{"stop_reason":"end_turn","content":[{"type":"text","text":"from claude"}],"error":{"type":"billing_error","message":"pay"}}`)
+	}))
+	defer claude.Close()
+	k.srv.UserAI.baseURLs["claude"] = claude.URL
+
+	k.save("alice", aliceKey)
+	k.want(k.as("bob", "PUT", "/me/ai-key", `{"provider":"claude","model":"m","key":"`+bobKey+`"}`), http.StatusOK, "")
+	k.want(k.as("alice", "POST", "/assistant", ask("hi")), http.StatusOK, "")
+	rec := k.as("bob", "POST", "/assistant", ask("hi"))
+	k.want(rec, http.StatusOK, "")
+	if !strings.Contains(rec.Body.String(), "from claude") || len(claudeKeys) != 1 || claudeKeys[0] != bobKey || len(k.calls) != 1 || !strings.HasPrefix(k.calls[0], aliceKey+" ") {
+		t.Fatalf("claude got %v, gemini got %v, bob got %s", claudeKeys, k.calls, rec.Body)
+	}
+	status = http.StatusPaymentRequired
+	k.want(k.as("bob", "POST", "/me/ai-key/test", ""), http.StatusBadGateway, "assistant_billing")
+	// The saved Gemini key must not become a Claude key.
+	k.want(k.as("alice", "PUT", "/me/ai-key", `{"provider":"claude","model":"m"}`), http.StatusBadRequest, "invalid_ai_key")
+}

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -133,7 +132,8 @@ func (g *Gemini) Send(ctx context.Context, req Request) (Message, error) {
 	if err != nil {
 		return Message{}, err
 	}
-	status, raw, err := g.post(ctx, b)
+	status, raw, err := postJSON(ctx, g.client, "gemini", g.base+"/models/"+url.PathEscape(g.model)+":generateContent",
+		map[string]string{"x-goog-api-key": g.key}, b)
 	if err != nil {
 		return Message{}, err
 	}
@@ -201,25 +201,4 @@ func (g *Gemini) Send(ctx context.Context, req Request) (Message, error) {
 		return Message{}, fmt.Errorf("gemini: empty answer (finish reason %s)", cand.FinishReason)
 	}
 	return out, nil
-}
-
-// post sends one request and returns the status and body.
-func (g *Gemini) post(ctx context.Context, body []byte) (int, []byte, error) {
-	u := g.base + "/models/" + url.PathEscape(g.model) + ":generateContent"
-	hr, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(body))
-	if err != nil {
-		return 0, nil, err
-	}
-	hr.Header.Set("Content-Type", "application/json")
-	hr.Header.Set("x-goog-api-key", g.key) // a header, so the key never shows up in URLs or logs
-	res, err := g.client.Do(hr)
-	if err != nil {
-		return 0, nil, fmt.Errorf("gemini: %w", err)
-	}
-	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
-	if err != nil {
-		return 0, nil, fmt.Errorf("gemini: %w", err)
-	}
-	return res.StatusCode, raw, nil
 }

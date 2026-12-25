@@ -8,16 +8,20 @@ import (
 	"time"
 )
 
-// TestGeminiLive calls the real API with one tool round trip. It runs only
-// with AI_LIVE_KEY and AI_LIVE_MODEL set, so normal runs never call Google:
+// TestLive calls the real API with one tool round trip. It runs only
+// with AI_LIVE_KEY and AI_LIVE_MODEL set, so normal runs never call a provider:
 //
-//	AI_LIVE_KEY=... AI_LIVE_MODEL=... go test -run Live ./internal/ai
-func TestGeminiLive(t *testing.T) {
+//	AI_LIVE_PROVIDER=claude AI_LIVE_KEY=... AI_LIVE_MODEL=... go test -run Live ./internal/ai
+func TestLive(t *testing.T) {
 	key, model := os.Getenv("AI_LIVE_KEY"), os.Getenv("AI_LIVE_MODEL")
 	if key == "" || model == "" {
 		t.Skip("AI_LIVE_KEY and AI_LIVE_MODEL not set")
 	}
-	p, err := New(Config{Provider: "gemini", APIKey: key, Model: model, Timeout: 90 * time.Second})
+	provider := os.Getenv("AI_LIVE_PROVIDER")
+	if provider == "" {
+		provider = "gemini"
+	}
+	p, err := New(Config{Provider: provider, APIKey: key, Model: model, Timeout: 90 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}
