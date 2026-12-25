@@ -5,6 +5,7 @@ import { api, del, get, post } from './api.js'
 const providers = {
   gemini: { name: 'Gemini', where: 'Google AI Studio', url: 'https://aistudio.google.com/apikey', model: 'model id from the provider\'s list' },
   claude: { name: 'Claude', where: 'the Claude Console', url: 'https://platform.claude.com/keys/api-keys', model: 'e.g. claude-opus-5-6' },
+  openai: { name: 'ChatGPT (OpenAI)', where: 'the OpenAI platform', url: 'https://platform.openai.com/settings/organization/api-keys', model: 'e.g. gpt-6-luna' },
 }
 const label = (p) => providers[p]?.name ?? p
 
