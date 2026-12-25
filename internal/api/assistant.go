@@ -115,12 +115,12 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), assistantTimeout)
 	defer cancel()
-	tools := append(assistantTools(c), actionTools(c)...)
-	system := assistantPrompt(c, time.Now(), loc)
+	req := assistantRequest(c, loc)
+	req.Messages = msgs
 	used := []string{}
 	actions := []*proposal{}
 	for range assistantRounds {
-		m, err := provider.Send(ctx, ai.Request{System: system, Messages: msgs, Tools: tools})
+		m, err := provider.Send(ctx, req)
 		if err != nil && len(actions) > 0 {
 			// Keep what was proposed: the model was told it would be shown.
 			slog.Warn("assistant: AI provider failed after proposing changes", "err", err)
@@ -132,7 +132,7 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request) {
 			writeAIError(w, err, own)
 			return
 		}
-		msgs = append(msgs, m)
+		req.Messages = append(req.Messages, m)
 		if len(m.Calls) == 0 {
 			answer := strings.TrimSpace(m.Text)
 			if answer == "" && len(actions) > 0 {
@@ -174,7 +174,7 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request) {
 			}
 			results = append(results, res)
 		}
-		msgs = append(msgs, ai.Message{Role: ai.RoleTool, Results: results})
+		req.Messages = append(req.Messages, ai.Message{Role: ai.RoleTool, Results: results})
 	}
 	if len(actions) > 0 {
 		// Keep what was proposed: the model was told it would be shown.
@@ -183,6 +183,13 @@ func (s *Server) assistant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeError(w, http.StatusBadGateway, "assistant_gave_up", "the assistant needed too many steps; ask a narrower question")
+}
+
+// assistantRequest is what every question of c starts with: the system
+// prompt and the tools. The test of a key sends it too, as some models
+// refuse either.
+func assistantRequest(c caller, loc *time.Location) ai.Request {
+	return ai.Request{System: assistantPrompt(c, time.Now(), loc), Tools: append(assistantTools(c), actionTools(c)...)}
 }
 
 // writeAIError answers for a failed provider. own: the asker's own key was used.
@@ -218,6 +225,14 @@ func writeAIError(w http.ResponseWriter, err error, own bool) {
 	case errors.Is(err, context.Canceled):
 		// Shutdown cancels requests; or the asker left, and nobody reads this.
 		writeError(w, http.StatusServiceUnavailable, "shutting_down", "the scheduler is shutting down; ask again after it restarts")
+	case own && errors.Is(err, ai.ErrRequest):
+		// Asking again would not help; the provider's text says what would
+		// (another model, usually). It is about the asker's own account.
+		msg := []rune(err.Error())
+		if len(msg) > 400 {
+			msg = append(msg[:399], '…')
+		}
+		writeError(w, http.StatusBadGateway, "assistant_request", string(msg))
 	case own:
 		// Not a fault of this server, so no error in its log.
 		slog.Warn("assistant: AI provider failed with a user's own key", "err", err)

@@ -83,6 +83,7 @@ var (
 	ErrBilling     = errors.New("the AI provider reports a billing problem with the key's account")
 	ErrRefused     = errors.New("the AI provider refused to answer")
 	ErrModel       = errors.New("the AI provider does not know this model; check the model id")
+	ErrRequest     = errors.New("the AI provider refused the request")
 	ErrBusy        = errors.New("the AI provider is busy; try again in a minute")
 )
 

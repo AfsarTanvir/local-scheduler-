@@ -179,6 +179,8 @@ func claudeError(status int, msg string) error {
 		return fmt.Errorf("%w: %s", ErrBilling, msg)
 	case http.StatusNotFound:
 		return fmt.Errorf("%w (%s)", ErrModel, msg)
+	case http.StatusBadRequest:
+		return fmt.Errorf("%w: %s", ErrRequest, msg)
 	case http.StatusTooManyRequests:
 		return fmt.Errorf("%w: %s", ErrRateLimited, msg)
 	case http.StatusServiceUnavailable, 529: // 529: overloaded

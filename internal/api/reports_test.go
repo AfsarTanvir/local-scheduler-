@@ -198,6 +198,13 @@ func TestClearRuns(t *testing.T) {
 	if code, _ := clear("/runs?app=y", x); code != http.StatusForbidden {
 		t.Fatalf("x clears y: %d", code)
 	}
+	// Ignoring any of these would delete more than was asked for.
+	for _, query := range []string{"app=y&job=", "status=success&from=2026-12-24T00:00:00Z", "app=&status=success", "status=success&before=",
+		"app=y&app=x", "status=success&all=false", "all=", "all=true&limit=1", "app=y&job=%zz", "app=y;job=1"} {
+		if code, n := clear("/runs?"+query, "admin"); code != http.StatusBadRequest || n != 0 {
+			t.Errorf("%s: %d, %d deleted", query, code, n)
+		}
+	}
 	// y's job id, used with x's key: not found.
 	var yRuns []struct{ JobID string }
 	json.Unmarshal(send("GET", "/runs", y, "").Body.Bytes(), &yRuns)

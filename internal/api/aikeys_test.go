@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AfsarTanvir/local-scheduler-/internal/ai"
 	"github.com/AfsarTanvir/local-scheduler-/internal/keybox"
 	"github.com/AfsarTanvir/local-scheduler-/internal/scheduler"
 	"github.com/AfsarTanvir/local-scheduler-/internal/store"
@@ -45,6 +46,11 @@ func newAIKeysServer(t *testing.T) *aiKeysServer {
 		if key == badKey {
 			w.WriteHeader(http.StatusBadRequest)
 			io.WriteString(w, `{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"API key not valid."}}`)
+			return
+		}
+		if body, _ := io.ReadAll(r.Body); strings.Contains(r.URL.Path, "no-tools") && strings.Contains(string(body), "functionDeclarations") {
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"Function calling is not enabled for `+key+` `+strings.Repeat("x", 500)+`"}}`)
 			return
 		}
 		if strings.Contains(r.URL.Path, "unknown") {
@@ -272,6 +278,30 @@ func TestAIKeyTestsHaveTheirOwnLimit(t *testing.T) {
 	}
 	k.want(k.as("alice", "POST", "/me/ai-key/test", ""), http.StatusTooManyRequests, "rate_limited")
 	k.want(k.as("alice", "POST", "/assistant", ask("hi")), http.StatusOK, "")
+}
+
+// A test must fail when every question would, and say why.
+func TestAIKeyTestIsLikeAQuestion(t *testing.T) {
+	k := newAIKeysServer(t)
+	k.save("bob", bobKey)
+	k.want(k.as("bob", "PUT", "/me/ai-key", `{"provider":"gemini","model":"no-tools"}`), http.StatusOK, "")
+	for _, rec := range []*httptest.ResponseRecorder{k.as("bob", "POST", "/me/ai-key/test", ""), k.as("bob", "POST", "/assistant", ask("hi"))} {
+		k.want(rec, http.StatusBadGateway, "assistant_request")
+		if body := rec.Body.String(); !strings.Contains(body, "Function calling is not enabled for [key]") || strings.Contains(body, bobKey) || len(body) > 600 {
+			t.Errorf("message: %s", body)
+		}
+	}
+	// With the server's key the provider's text stays in the log.
+	server, err := ai.New(ai.Config{Provider: "gemini", Model: "no-tools", APIKey: aliceKey, BaseURL: k.base})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.srv.AI = server
+	rec := k.as("admin", "POST", "/assistant", ask("hi"))
+	k.want(rec, http.StatusBadGateway, "assistant_failed")
+	if strings.Contains(rec.Body.String(), "Function calling") {
+		t.Errorf("shows the provider's text: %s", rec.Body)
+	}
 }
 
 // Changing only the model must not bring back a key that was replaced or

@@ -185,7 +185,7 @@ print(job["id"], job["nextRunAt"])
 | `POST` | `/assistant` | Ask the AI assistant (read-only) about usage and state: `{"messages":[{"role":"user","text":"Which job failed most this week?"}]}`. Off unless `AI_PROVIDER` or `AI_KEYS_SECRET` is set; see below |
 | `GET` `PUT` `DELETE` | `/me/ai-key` | A dashboard user's own AI key: see which one is saved, save `{"provider":"gemini","model":"...","key":"..."}`, delete it. The key itself is never returned |
 | `POST` | `/me/ai-key/test` | Send the provider one short request with the saved key |
-| `DELETE` | `/runs?app=&job=&status=success\|failed&before=` | Clear finished runs from the history (`all=true` for all). Runs in progress and usage counts are kept. Returns `{"deleted": n}` |
+| `DELETE` | `/runs?app=&job=&status=success\|failed&before=` | Clear finished runs from the history (`all=true` for all). Unknown or empty parameters are refused. Runs in progress and usage counts are kept. Returns `{"deleted": n}` |
 | `GET` | `/runs?status=failed&from=&to=&app=&limit=&before=` | Runs across jobs, newest first. Next page: `before=<last id>` |
 | `GET` | `/audit?from=&to=&app=&limit=&before=` | Changes made through the API (every non-GET request, refused ones too), newest first |
 | `POST` | `/applications` | Create an application (admin) |

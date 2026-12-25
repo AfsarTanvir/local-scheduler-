@@ -160,6 +160,9 @@ func (g *Gemini) Send(ctx context.Context, req Request) (Message, error) {
 			bytes.Contains(bytes.ToLower(raw), []byte("api key")) {
 			return Message{}, fmt.Errorf("%w: %s", ErrAuth, msg)
 		}
+		if status == http.StatusBadRequest {
+			return Message{}, fmt.Errorf("%w: %s", ErrRequest, msg)
+		}
 		return Message{}, fmt.Errorf("gemini: %d %s", status, msg)
 	}
 	if jsonErr != nil {
