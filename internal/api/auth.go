@@ -84,6 +84,11 @@ var viewerRoutes = map[string]bool{
 	"POST /users/{id}/password": true,
 }
 
+// crossSite refuses changes that a browser says come from another site
+// (Sec-Fetch-Site, or an Origin other than the Host). Programs send neither
+// header and are let through.
+var crossSite = http.NewCrossOriginProtection()
+
 // requireKey finds out who is calling and lets the request through if it may.
 //
 // With "Authorization: Bearer <key>" the key must be the admin key or a
@@ -118,6 +123,14 @@ func (s *Server) requireKey(next http.HandlerFunc) http.HandlerFunc {
 		if ok, wait := s.limiter.allow(who, time.Now()); !ok {
 			tooMany(w, wait)
 			return
+		}
+		if err == nil && c.keyless {
+			// Without a key or a login, any site open in a browser on this
+			// machine could otherwise make changes as the admin.
+			if crossSite.Check(r) != nil {
+				writeError(w, http.StatusForbidden, "csrf", "changes from another website need an API key or a login")
+				return
+			}
 		}
 		if err == nil && c.cookie && r.Method != http.MethodGet && r.Method != http.MethodHead {
 			// A cookie is sent by the browser on its own; a custom header is
