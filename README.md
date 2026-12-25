@@ -381,7 +381,9 @@ The scheduler does what anyone who can reach its API tells it to. Keep that in m
 
 - **Set `API_KEY`** whenever anything other than your own machine can reach the port, and
   `LISTEN_ADDR=127.0.0.1:8080` when only this machine should reach it. Without a key, changes that a
-  browser sends from another website are refused (403 `csrf`); programs such as curl are not affected.
+  browser sends without the header `X-Requested-By` are refused (403 `csrf`), so other websites cannot
+  make them; programs such as curl are not affected. This does not stop a site that points its own name
+  at your machine (DNS rebinding): only `API_KEY` does.
 - **Where HTTP jobs may call:** link-local addresses, which include cloud metadata (`169.254.169.254`),
   are always refused. Private networks and localhost are allowed by default, because local apps live
   there; set `BLOCK_PRIVATE_TARGETS=true` and/or `ALLOWED_TARGET_HOSTS` on shared servers. The check is

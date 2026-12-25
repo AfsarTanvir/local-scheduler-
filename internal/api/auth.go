@@ -84,10 +84,15 @@ var viewerRoutes = map[string]bool{
 	"POST /users/{id}/password": true,
 }
 
-// crossSite refuses changes that a browser says come from another site
-// (Sec-Fetch-Site, or an Origin other than the Host). Programs send neither
-// header and are let through.
-var crossSite = http.NewCrossOriginProtection()
+// maybeCrossSite reports whether r is a change that a browser may have sent
+// for another website. Browsers name the sender (Origin, Sec-Fetch-Site);
+// programs do not. Another site cannot add csrfHeader without the server
+// agreeing (CORS), and the dashboard always sends it. Origin is not compared
+// with Host, which a proxy may have rewritten.
+func maybeCrossSite(r *http.Request) bool {
+	return r.Method != http.MethodGet && r.Method != http.MethodHead && r.Header.Get(csrfHeader) == "" &&
+		(r.Header.Get("Origin") != "" || r.Header.Get("Sec-Fetch-Site") != "")
+}
 
 // requireKey finds out who is calling and lets the request through if it may.
 //
@@ -124,13 +129,11 @@ func (s *Server) requireKey(next http.HandlerFunc) http.HandlerFunc {
 			tooMany(w, wait)
 			return
 		}
-		if err == nil && c.keyless {
-			// Without a key or a login, any site open in a browser on this
-			// machine could otherwise make changes as the admin.
-			if crossSite.Check(r) != nil {
-				writeError(w, http.StatusForbidden, "csrf", "changes from another website need an API key or a login")
-				return
-			}
+		// Without a key or a login, any site open in a browser on this
+		// machine could otherwise make changes as the admin.
+		if err == nil && c.keyless && maybeCrossSite(r) {
+			writeError(w, http.StatusForbidden, "csrf", "send the header "+csrfHeader+" with changes made from a browser")
+			return
 		}
 		if err == nil && c.cookie && r.Method != http.MethodGet && r.Method != http.MethodHead {
 			// A cookie is sent by the browser on its own; a custom header is

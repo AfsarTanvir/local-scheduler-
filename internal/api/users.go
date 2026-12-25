@@ -122,6 +122,10 @@ func (s *Server) sessionCaller(r *http.Request) (caller, bool) {
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	if maybeCrossSite(r) {
+		writeError(w, http.StatusForbidden, "csrf", "send the header "+csrfHeader+" to log in from a browser")
+		return
+	}
 	if ok, wait := s.loginLimiter.allow(clientIP(r), time.Now()); !ok {
 		tooMany(w, wait)
 		return
