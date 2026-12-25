@@ -749,3 +749,10 @@ func TestSharedKeyLimitHidesProviderText(t *testing.T) {
 		}
 	}
 }
+
+// A single turn may take as long as the question has left.
+func TestProviderTimeoutCoversAQuestion(t *testing.T) {
+	if ai.DefaultTimeout <= assistantTimeout {
+		t.Errorf("a request is cut off after %s, but a question has %s", ai.DefaultTimeout, assistantTimeout)
+	}
+}

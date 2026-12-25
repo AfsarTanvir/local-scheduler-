@@ -89,13 +89,17 @@ var (
 // Providers are the names New accepts.
 var Providers = []string{"gemini", "claude", "openai"}
 
+// DefaultTimeout ends a request whose caller set no deadline. It must not be
+// shorter than the time a question has: one slow turn may use all of that.
+const DefaultTimeout = 3 * time.Minute
+
 // Config picks a provider. Provider "" means off.
 type Config struct {
 	Provider string // one of Providers
 	APIKey   string
 	Model    string
 	BaseURL  string        // for tests; empty means the provider's own
-	Timeout  time.Duration // per request; 0 means 60 s
+	Timeout  time.Duration // per request; 0 means DefaultTimeout
 }
 
 // New returns the configured provider, nil when none is set.
@@ -130,7 +134,7 @@ func New(c Config) (Provider, error) {
 	}
 	base = strings.TrimRight(base, "/")
 	if c.Timeout == 0 {
-		c.Timeout = 60 * time.Second
+		c.Timeout = DefaultTimeout
 	}
 	client := &http.Client{Timeout: c.Timeout, CheckRedirect: noRedirect}
 	switch name {
