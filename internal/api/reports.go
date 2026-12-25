@@ -1,7 +1,10 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"time"
 
@@ -202,12 +205,33 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 // failed, ?before= (RFC 3339). With none of them, all=true is required, so a
 // bare DELETE /runs can't wipe everything by mistake. Runs in progress or
 // waiting to retry, and usage counts, are kept.
+//
+// A parameter that is unknown, empty or given twice is refused: ignoring it
+// would delete more than was asked for.
 func (s *Server) clearRuns(w http.ResponseWriter, r *http.Request) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_parameter", "the query string cannot be read: "+err.Error())
+		return
+	}
+	for name, values := range q {
+		if !slices.Contains([]string{"app", "job", "status", "before", "all"}, name) {
+			writeError(w, http.StatusBadRequest, "invalid_parameter", fmt.Sprintf("unknown parameter %q; use app, job, status, before or all", name))
+			return
+		}
+		if len(values) != 1 || values[0] == "" {
+			writeError(w, http.StatusBadRequest, "invalid_parameter", name+" must be given once, with a value")
+			return
+		}
+	}
+	if q.Has("all") && q.Get("all") != "true" {
+		writeError(w, http.StatusBadRequest, "invalid_parameter", "all can only be true")
+		return
+	}
 	appID, ok := s.appFilter(w, r)
 	if !ok {
 		return
 	}
-	q := r.URL.Query()
 	f := store.ClearFilter{AppID: appID, Status: job.Status(q.Get("status"))}
 	switch f.Status {
 	case "", job.StatusSuccess, job.StatusFailed:

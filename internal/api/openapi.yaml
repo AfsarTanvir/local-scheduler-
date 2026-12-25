@@ -372,7 +372,7 @@ paths:
     delete:
       operationId: clearRuns
       summary: Clear finished runs from the history
-      description: Runs in progress or waiting to retry, and usage counts, are kept. Without app, job, status or before, all=true is required. An application key clears only its own application's runs.
+      description: Runs in progress or waiting to retry, and usage counts, are kept. Without app, job, status or before, all=true is required. An unknown, empty or repeated parameter is refused (invalid_parameter), so a mistake never deletes more than was meant. An application key clears only its own application's runs.
       parameters:
         - { name: app, in: query, schema: { type: string } }
         - { name: job, in: query, description: A job id, schema: { type: string } }
