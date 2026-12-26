@@ -166,23 +166,45 @@ func (s *Server) requireKey(next http.HandlerFunc) http.HandlerFunc {
 		// Handlers that know which application a change is about (a job of
 		// another application, changed by the admin) set it in note.
 		note := &auditNote{appID: c.appID}
+		if c.admin && !defaultAppRoutes[r.Pattern] {
+			note.appID = 0 // managing users, for example, is not about "default"
+		}
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		next(rec, r.WithContext(context.WithValue(ctx, auditKey{}, note)))
 		s.audit(r, c, note, rec.status)
 	}
 }
 
+// defaultAppRoutes are the changes the admin makes in the default
+// application unless the handler says otherwise. Keys of that application
+// can read them in the audit log.
+var defaultAppRoutes = map[string]bool{
+	"POST /jobs":               true,
+	"PUT /codes/{code}":        true,
+	"DELETE /codes/{code}":     true,
+	"POST /schedules":          true,
+	"DELETE /schedules/{name}": true,
+}
+
 type auditKey struct{}
 
 // auditNote is what a handler adds to its audit entry.
 type auditNote struct {
-	appID int64
+	appID  int64  // 0: about no application, or about all
+	target string // instead of the path
 }
 
 // auditApp records which application the change is about.
 func auditApp(r *http.Request, appID int64) {
 	if n, ok := r.Context().Value(auditKey{}).(*auditNote); ok {
 		n.appID = appID
+	}
+}
+
+// auditTarget records what the change was about when the path does not say it.
+func auditTarget(r *http.Request, target string) {
+	if n, ok := r.Context().Value(auditKey{}).(*auditNote); ok {
+		n.target = target
 	}
 }
 
@@ -225,6 +247,9 @@ func (s *Server) audit(r *http.Request, c caller, note *auditNote, status int) {
 	}
 	e := store.AuditEntry{At: time.Now(), AppID: note.appID, KeyID: c.keyID, Actor: actor,
 		Action: action, Target: r.URL.Path, Status: status}
+	if note.target != "" {
+		e.Target = note.target
+	}
 	if err := s.store.AddAudit(e); err != nil {
 		slog.Error("could not write audit log", "err", err, "action", action)
 	}
