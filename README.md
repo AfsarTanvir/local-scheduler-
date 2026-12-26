@@ -400,6 +400,7 @@ The scheduler does what anyone who can reach its API tells it to. Keep that in m
   `AI_KEYS_SECRET`; a job that calls this API needs a key in a variable of another name. On Linux they
   cannot read those from the server's process either, unless it runs as root outside a container. This is not a sandbox: jobs can still read and
   change every file the scheduler's user can, such as the database or an `.env` file.
+  Turning the setting off also stops the shell jobs already saved: their runs fail with an error that says so.
 
 ## AI assistant
 
@@ -429,7 +430,8 @@ Gemini, Claude and ChatGPT (`openai`) are supported. Each user picks the provide
   and use it. Keep the secret outside the database and its backups: whoever has both can read
   the keys, and so can whoever controls the running server. If the secret is lost or changed, users
   have to enter their keys again. It cannot be combined with `ALLOW_SHELL_JOBS=true`, as shell jobs
-  could read the secret. Use HTTPS, or a key can be read on the network while it is sent.
+  could read the secret. If shell jobs were ever on, choose a new secret, not one they could have read.
+  Use HTTPS, or a key can be read on the network while it is sent.
 
 - **What leaves the server.** The model only sees the question and what its tools return: names
   of applications and jobs, schedules, times and counts. It never sees target URLs, headers,

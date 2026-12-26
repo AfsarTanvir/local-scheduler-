@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"runtime"
@@ -13,9 +14,15 @@ import (
 	"github.com/AfsarTanvir/local-scheduler-/internal/job"
 )
 
+// ErrShellOff is the error of a shell job's run while shell jobs are off.
+var ErrShellOff = errors.New("shell jobs are turned off (ALLOW_SHELL_JOBS)")
+
 // runShell runs the job's command and returns its combined stdout and stderr.
 // A non-zero exit code is a failure.
 func runShell(ctx context.Context, t *job.ShellTarget) (string, error) {
+	if !policy.AllowShell {
+		return "", ErrShellOff
+	}
 	cmd := shellCommand(ctx, t.Command)
 	cmd.Env = shellEnv(os.Environ())
 	killGroup(cmd)

@@ -44,6 +44,7 @@ func main() {
 	listenAddr := getenv("LISTEN_ADDR", ":"+port)
 	rateLimit := getenvIntOrZero("RATE_LIMIT_PER_MINUTE", 600)
 	runner.SetPolicy(runner.Policy{
+		AllowShell:   allowShell,
 		BlockPrivate: os.Getenv("BLOCK_PRIVATE_TARGETS") == "true",
 		AllowedHosts: splitList(os.Getenv("ALLOWED_TARGET_HOSTS")),
 	})
@@ -59,12 +60,16 @@ func main() {
 	}
 	if allowShell {
 		slog.Warn("shell jobs are enabled: anyone who can manage jobs can run commands on this machine")
-		// Before any job can run: jobs do not get our secrets, and must not
-		// find them in /proc either.
-		if err := runner.HideProcess(); err != nil {
+	}
+	// Before any job can run: jobs do not get our secrets, and must not find
+	// them in /proc either. Also with shell jobs off: a program that one
+	// started earlier may still be running.
+	if err := runner.HideProcess(); err != nil {
+		if allowShell {
 			slog.Error("cannot hide the server's secrets from shell jobs", "err", err)
 			os.Exit(1)
 		}
+		slog.Warn("cannot hide the server's secrets from other programs of the same user", "err", err)
 	}
 
 	st, err := store.Open(dbPath)

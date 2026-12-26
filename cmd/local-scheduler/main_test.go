@@ -248,6 +248,48 @@ func TestSecondSignalCancelsRunningJobs(t *testing.T) {
 	}
 }
 
+// Shell jobs saved while they were on must not run, or read the server's
+// secrets, after a restart with them off.
+func TestSavedShellJobAfterTurningOff(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "shared.db")
+	p := startScheduler(t, "DB_PATH="+db, "ALLOW_SHELL_JOBS=true")
+	var j struct{ ID string }
+	p.post(t, "/jobs", `{"name":"saved","schedule":"0 0 1 1 *","retries":0,"type":"shell","shell":{"command":"echo ran"}}`, http.StatusCreated, &j)
+	if err := p.cmd.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	p.waitFor(t, "the scheduler exits", p.exited)
+
+	p = startScheduler(t, "DB_PATH="+db, "AI_KEYS_SECRET=not-a-real-secret-0123456789-0123456789")
+	if runtime.GOOS == "linux" && os.Geteuid() != 0 {
+		if _, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", p.cmd.Process.Pid)); err == nil {
+			t.Error("another program of the same user can read the server's environment")
+		}
+	}
+	p.post(t, "/jobs/"+j.ID+"/run", "", http.StatusAccepted, nil)
+	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
+		res, err := p.client.Get(p.base + "/jobs/" + j.ID + "/runs")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var runs []job.Run
+		err = json.NewDecoder(res.Body).Decode(&runs)
+		res.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(runs) == 1 && runs[0].Status != job.StatusRunning {
+			if runs[0].Status != job.StatusFailed || !strings.Contains(runs[0].Error, "ALLOW_SHELL_JOBS") || runs[0].Output != "" {
+				t.Errorf("run: %+v", runs[0])
+			}
+			return
+		}
+		if time.Since(start) > wait {
+			t.Fatalf("no finished run: %+v", runs)
+		}
+	}
+}
+
 // process is a scheduler running in a child process.
 type process struct {
 	cmd     *exec.Cmd
@@ -267,7 +309,7 @@ func startScheduler(t *testing.T, env ...string) *process {
 	p := &process{cmd: exec.Command(os.Args[0]), addr: addr, base: "http://" + addr,
 		dbPath: filepath.Join(t.TempDir(), "scheduler.db"), client: &http.Client{Timeout: wait}, exited: make(chan struct{})}
 	// Empty values: settings in the developer's shell must not reach it.
-	p.cmd.Env = append(os.Environ(), runMainEnv+"=1", "LISTEN_ADDR="+addr, "DB_PATH="+p.dbPath, "API_KEY=", "LOCAL_DEV=",
+	p.cmd.Env = append(os.Environ(), runMainEnv+"=1", "LISTEN_ADDR="+addr, "DB_PATH="+p.dbPath, "API_KEY=", "LOCAL_DEV=", "ALLOW_SHELL_JOBS=",
 		"BLOCK_PRIVATE_TARGETS=", "ALLOWED_TARGET_HOSTS=", "ADMIN_EMAIL=", "AI_PROVIDER=", "AI_KEYS_SECRET=", "AI_SHARE_KEY=",
 		"RATE_LIMIT_PER_MINUTE=", "RUNS_KEEP_DAYS=", "STATS_KEEP_DAYS=")
 	p.cmd.Env = append(p.cmd.Env, env...)
