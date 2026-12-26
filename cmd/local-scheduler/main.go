@@ -38,9 +38,20 @@ const (
 )
 
 func main() {
+	allowShell := os.Getenv("ALLOW_SHELL_JOBS") == "true"
+	// First of all: jobs do not get our secrets, and must not find them in
+	// /proc either. Also with shell jobs off, as a program that one started
+	// earlier may still be running. That one could look before we get here,
+	// so the README says to stop such programs.
+	if err := runner.HideProcess(); err != nil {
+		if allowShell {
+			slog.Error("cannot hide the server's secrets from shell jobs", "err", err)
+			os.Exit(1)
+		}
+		slog.Warn("cannot hide the server's secrets from other programs of the same user", "err", err)
+	}
 	port := getenv("PORT", "8080")
 	dbPath := getenv("DB_PATH", filepath.Join("data", "scheduler.db"))
-	allowShell := os.Getenv("ALLOW_SHELL_JOBS") == "true"
 	listenAddr := getenv("LISTEN_ADDR", ":"+port)
 	rateLimit := getenvIntOrZero("RATE_LIMIT_PER_MINUTE", 600)
 	runner.SetPolicy(runner.Policy{
@@ -60,16 +71,6 @@ func main() {
 	}
 	if allowShell {
 		slog.Warn("shell jobs are enabled: anyone who can manage jobs can run commands on this machine")
-	}
-	// Before any job can run: jobs do not get our secrets, and must not find
-	// them in /proc either. Also with shell jobs off: a program that one
-	// started earlier may still be running.
-	if err := runner.HideProcess(); err != nil {
-		if allowShell {
-			slog.Error("cannot hide the server's secrets from shell jobs", "err", err)
-			os.Exit(1)
-		}
-		slog.Warn("cannot hide the server's secrets from other programs of the same user", "err", err)
 	}
 
 	st, err := store.Open(dbPath)

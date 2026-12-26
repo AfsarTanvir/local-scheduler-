@@ -430,7 +430,8 @@ Gemini, Claude and ChatGPT (`openai`) are supported. Each user picks the provide
   and use it. Keep the secret outside the database and its backups: whoever has both can read
   the keys, and so can whoever controls the running server. If the secret is lost or changed, users
   have to enter their keys again. It cannot be combined with `ALLOW_SHELL_JOBS=true`, as shell jobs
-  could read the secret. If shell jobs were ever on, choose a new secret, not one they could have read.
+  could read the secret. If shell jobs were ever on, first stop any program they left running (or restart
+  the machine or container), and choose a new secret, not one they could have read.
   Use HTTPS, or a key can be read on the network while it is sent.
 
 - **What leaves the server.** The model only sees the question and what its tools return: names
