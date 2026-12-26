@@ -117,11 +117,14 @@ func (s *Server) requireKey(next http.HandlerFunc) http.HandlerFunc {
 		if err == nil && c.keyless && s.apiKey != "" && (!localDevRoutes[r.Pattern] || !isLoopback(clientIP(r))) {
 			err = errBadKey
 		}
-		// Limit per key; per address for keyless and refused requests, so
+		// Limit per key and per dashboard user, so none can use up the
+		// limit of another; per address for keyless and refused requests, so
 		// guessing keys is slow too.
 		who := "ip:" + clientIP(r)
 		if err == nil && c.keyID != 0 {
 			who = "key:" + strconv.FormatInt(c.keyID, 10)
+		} else if err == nil && c.userID != 0 {
+			who = "user:" + strconv.FormatInt(c.userID, 10)
 		} else if err == nil && !c.keyless {
 			who = "admin"
 		}

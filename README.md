@@ -390,8 +390,8 @@ The scheduler does what anyone who can reach its API tells it to. Keep that in m
   there; set `BLOCK_PRIVATE_TARGETS=true` and/or `ALLOWED_TARGET_HOSTS` on shared servers. The check is
   made on the address actually connected to, after DNS and on every redirect. HTTP jobs do not use
   `HTTP_PROXY`: a proxy would hide the real address from this check.
-- **Rate limit:** `RATE_LIMIT_PER_MINUTE` (default 600) per key, and per address for requests without a
-  valid key, so guessing keys is slow. `/health` and `/openapi.yaml` are not limited.
+- **Rate limit:** `RATE_LIMIT_PER_MINUTE` (default 600) per key, per dashboard user, and per address for
+  requests without a valid key or login, so guessing keys is slow. `/health` and `/openapi.yaml` are not limited.
 - **Every change is in the audit log** (`GET /audit`).
 - **Job headers and bodies are stored as plain text** in the database and returned by `GET /jobs`.
   Anyone with API access, or with a copy of the database file, can read tokens you put there.
@@ -460,7 +460,7 @@ Gemini, Claude and ChatGPT (`openai`) are supported. Each user picks the provide
 |---|---|---|
 | `PORT` | `8080` | HTTP port |
 | `LISTEN_ADDR` | `:<PORT>` | Address to listen on. `127.0.0.1:8080`: only this machine can connect |
-| `RATE_LIMIT_PER_MINUTE` | `600` | Requests a minute per key (or per address without a key). `0` turns it off |
+| `RATE_LIMIT_PER_MINUTE` | `600` | Requests a minute per key and per dashboard user (or per address without either). `0` turns it off |
 | `BLOCK_PRIVATE_TARGETS` | `false` | `true`: HTTP jobs may not call localhost or private networks (10/8, 172.16/12, 192.168/16, fc00::/7) |
 | `ALLOWED_TARGET_HOSTS` | (any) | Comma-separated hosts HTTP jobs may call: `api.example.com`, or `.example.com` for it and its subdomains |
 | `DB_PATH` | `data/scheduler.db` (`/app/data/scheduler.db` in Docker) | SQLite database file. Created if missing |

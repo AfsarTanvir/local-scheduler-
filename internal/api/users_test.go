@@ -2,11 +2,13 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AfsarTanvir/local-scheduler-/internal/scheduler"
 	"github.com/AfsarTanvir/local-scheduler-/internal/store"
@@ -189,6 +191,47 @@ func TestAppKeyCannotChangePasswords(t *testing.T) {
 	}
 	if rec := send("GET", "/users", x, ""); rec.Code != http.StatusForbidden {
 		t.Fatalf("app key listing users: %d", rec.Code)
+	}
+}
+
+// One user must not use up the limit of the others or of the admin key.
+func TestRateLimitPerUser(t *testing.T) {
+	st := openStore(t)
+	srv := New(st, scheduler.New(st, fakeRun), false, "admin")
+	srv.SetRateLimit(3)
+	h := srv.Handler()
+	get := func(user string) int {
+		req := httptest.NewRequest("GET", "/me", nil)
+		if user == "" {
+			req.Header.Set("Authorization", "Bearer admin")
+		} else {
+			req.AddCookie(&http.Cookie{Name: sessionCookie, Value: user})
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, name := range []string{"busy", "other"} {
+		u, err := st.CreateUser(store.User{Email: name + "@example.com", PasswordHash: "x", Role: "viewer", CreatedAt: time.Now()})
+		if err == nil {
+			for _, session := range []string{name, name + "-2"} {
+				err = errors.Join(err, st.CreateSession(hashToken(session), u.ID, time.Now().Add(time.Hour)))
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, want := range []int{200, 200, 200, 429} {
+		if got := get("busy"); got != want {
+			t.Fatalf("request %d: %d, want %d", i+1, got, want)
+		}
+	}
+	if got := get("busy-2"); got != 429 {
+		t.Errorf("a second login gives a second limit: %d", got)
+	}
+	if a, b := get("other"), get(""); a != 200 || b != 200 {
+		t.Errorf("another user: %d, the admin key: %d", a, b)
 	}
 }
 
