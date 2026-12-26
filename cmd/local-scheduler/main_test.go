@@ -254,7 +254,7 @@ func TestSavedShellJobAfterTurningOff(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "shared.db")
 	p := startScheduler(t, "DB_PATH="+db, "ALLOW_SHELL_JOBS=true")
 	var j struct{ ID string }
-	p.post(t, "/jobs", `{"name":"saved","schedule":"0 0 1 1 *","retries":0,"type":"shell","shell":{"command":"echo ran"}}`, http.StatusCreated, &j)
+	p.post(t, "/jobs", `{"name":"saved","schedule":"0 0 1 1 *","type":"shell","shell":{"command":"echo ran"}}`, http.StatusCreated, &j)
 	if err := p.cmd.Process.Signal(os.Interrupt); err != nil {
 		t.Fatal(err)
 	}

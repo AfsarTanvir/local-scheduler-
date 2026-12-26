@@ -179,7 +179,7 @@ func TestShellOff(t *testing.T) {
 	withPolicy(t, Policy{})
 	marker := filepath.Join(t.TempDir(), "ran")
 	run := Run(context.Background(), shellJob("echo x > "+marker))
-	if run.Status != job.StatusFailed || !strings.Contains(run.Error, "ALLOW_SHELL_JOBS") {
+	if run.Status != job.StatusFailed || !strings.Contains(run.Error, "ALLOW_SHELL_JOBS") || run.Retryable() {
 		t.Errorf("run: %+v", run)
 	}
 	if _, err := os.Stat(marker); err == nil {
