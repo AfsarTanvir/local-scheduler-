@@ -428,14 +428,16 @@ Gemini, Claude and ChatGPT (`openai`) are supported. Each user picks the provide
   `AI_KEYS_SECRET`. After saving, only the last 4 characters are shown, to that user alone. Disabling a
   user deletes theirs, and so does someone else setting their password, who could otherwise log in
   and use it. Keep the secret outside the database and its backups: whoever has both can read
-  the keys, and so can whoever controls the running server. If the secret is lost or changed, users
+  the keys, and so can whoever controls the running server. Someone who still knows a user's password, such as
+  the owner who created the user, can log in and use it too: change the password before saving a key. If the secret is lost or changed, users
   have to enter their keys again. It cannot be combined with `ALLOW_SHELL_JOBS=true`, as shell jobs
   could read the secret. If shell jobs were ever on, first stop any program they left running (or restart
   the machine or container), and choose a new secret, not one they could have read.
   Use HTTPS, or a key can be read on the network while it is sent.
 
 - **What leaves the server.** The model only sees the question and what its tools return: names
-  of applications and jobs, schedules, times and counts. It never sees target URLs, headers,
+  of applications and jobs, schedules, times and counts, and for changes you ask for also ids of jobs and the ids
+  and labels of keys. It never sees target URLs, headers,
   request bodies, run output, error text or emails. Google may use what is sent on its **free tier**
   to improve its products; with Claude and OpenAI every question costs the key's owner a little; use a paid key if even job names are confidential.
 - **Changes need your click.** The tools see only what the person asking may see (an

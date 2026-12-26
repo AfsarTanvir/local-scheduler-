@@ -580,6 +580,29 @@ func TestAssistantAdminProposals(t *testing.T) {
 	}
 }
 
+// Two jobs of one application may have the same name: the ids tell them apart.
+func TestAssistantJobsWithTheSameName(t *testing.T) {
+	p := &scripted{}
+	send, x, y := assistantServer(t, p)
+	var second struct{ ID string }
+	json.Unmarshal(send("POST", "/jobs", x, `{"name":"Nightly invoices","schedule":"30 4 * * *","type":"http","http":{"url":"http://localhost:1/a"}}`).Body.Bytes(), &second)
+	acts, p := proposals(t, send, x, p, call("propose_pause_job", map[string]any{"job": "nightly invoices"}),
+		call("propose_pause_job", map[string]any{"job": second.ID}), call("propose_clear_history", map[string]any{"job": second.ID}))
+	msg := p.seen[1].Messages[len(p.seen[1].Messages)-1].Results[0].Error
+	if !strings.Contains(msg, second.ID+" (application x, schedule 30 4 * * *)") || !strings.Contains(msg, "schedule 0 2 * * *") {
+		t.Errorf("the ids are not offered: %s", msg)
+	}
+	if len(acts) != 2 || acts[0].Path != "/jobs/"+second.ID+"/pause" || acts[0].Summary != `Pause job "Nightly invoices" (application x, schedule 30 4 * * *)` ||
+		!strings.Contains(acts[1].Summary, "schedule 30 4") {
+		t.Fatalf("proposals: %+v", acts)
+	}
+	// An id opens nothing that the name would not.
+	acts, p = proposals(t, send, y, p, call("propose_pause_job", map[string]any{"job": second.ID}))
+	if len(acts) != 0 || !strings.Contains(p.lastResults(t), "no job named") {
+		t.Fatalf("y pauses x's job: %+v", acts)
+	}
+}
+
 func TestAssistantClearHistoryProposal(t *testing.T) {
 	p := &scripted{}
 	send, x, _ := assistantServer(t, p)
