@@ -183,6 +183,10 @@ func (g *Gemini) Send(ctx context.Context, req Request) (Message, error) {
 		return Message{}, fmt.Errorf("gemini: the answer was cut off (MAX_TOKENS)")
 	case "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "MISSING_THOUGHT_SIGNATURE":
 		return Message{}, fmt.Errorf("gemini: bad tool call (%s)", cand.FinishReason)
+	case "STOP", "":
+	default:
+		// OTHER, LANGUAGE, or one added later: the turn did not end normally.
+		return Message{}, fmt.Errorf("gemini: the answer stopped early (%s)", cand.FinishReason)
 	}
 	out := Message{Role: RoleModel}
 	out.Raw, _ = json.Marshal(gContent{Role: "model", Parts: cand.Content.Parts})

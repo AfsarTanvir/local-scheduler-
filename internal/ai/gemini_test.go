@@ -118,6 +118,7 @@ func TestGeminiErrors(t *testing.T) {
 		{`not json`, nil, "bad reply"},
 		{`{"candidates":[{"content":{"parts":[{"text":"Job a fai"}]},"finishReason":"MAX_TOKENS"}]}`, nil, "cut off"},
 		{`{"candidates":[{"content":{"parts":[{"text":"x"}]},"finishReason":"MALFORMED_FUNCTION_CALL"}]}`, nil, "bad tool call"},
+		{`{"candidates":[{"content":{"parts":[{"text":"half a li"}]},"finishReason":"OTHER"}]}`, nil, "stopped early (OTHER)"},
 	}
 	for _, c := range cases {
 		p, _, _ := fakeGemini(t, c.reply)
