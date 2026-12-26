@@ -265,6 +265,56 @@ func TestMigrateTextTimes(t *testing.T) {
 	}
 }
 
+// The audit log is kept by application id, so an id must never come back.
+func TestAppIDsAreNotReused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range append(append([]string{}, migrations[:11]...),
+		`PRAGMA user_version = 11`,
+		`INSERT INTO applications (id, name, created_at, signing_secret, previous_secret, previous_until) VALUES (2, 'kept', 5, 'whsec_a', 'whsec_b', 9)`,
+		`INSERT INTO api_keys (application_id, prefix, hash, created_at) VALUES (2, 'lsk_x', x'00', 1)`,
+		// Application 4 was deleted before the upgrade.
+		`INSERT INTO audit_log (at, application_id, actor, action, target, status) VALUES (1, 4, 'admin', 'DELETE /applications/{app}', '/applications/gone', 204)`,
+	) {
+		if _, err := old.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	old.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var row string
+	if err := s.db.QueryRow(`SELECT name || created_at || signing_secret || previous_secret || previous_until FROM applications WHERE id = 2`).Scan(&row); err != nil || row != "kept5whsec_awhsec_b9" {
+		t.Fatalf("application changed: %q, %v", row, err)
+	}
+	for _, want := range []int64{5, 6} { // 6: also when 5 left no trace at all
+		a, err := s.CreateApp("new", time.Now())
+		if err != nil || a.ID != want {
+			t.Fatalf("new application: %+v, %v, want id %d", a, err, want)
+		}
+		if err := s.DeleteApp(a.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Keys still belong to their application, and go with it.
+	if keys, err := s.Keys(2); err != nil || len(keys) != 1 {
+		t.Fatalf("keys: %+v, %v", keys, err)
+	}
+	if err := s.DeleteApp(2); err != nil {
+		t.Fatal(err)
+	}
+	if keys, _ := s.Keys(2); len(keys) != 0 {
+		t.Fatalf("keys left: %+v", keys)
+	}
+}
+
 func TestRunHistory(t *testing.T) {
 	s, _ := openTemp(t)
 	j := fullJob(t)

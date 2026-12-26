@@ -201,6 +201,26 @@ var migrations = []string{
 		last4      TEXT NOT NULL,    -- shown to the user, to recognize the key
 		updated_at INTEGER NOT NULL
 	);`,
+
+	// 12: AUTOINCREMENT, so an application never gets the id of a deleted
+	// one, whose audit log it would then see. The counter starts above every
+	// id the audit log knows.
+	`CREATE TABLE applications_new (
+		id              INTEGER PRIMARY KEY AUTOINCREMENT,
+		name            TEXT NOT NULL UNIQUE,
+		created_at      INTEGER NOT NULL, -- Unix ms
+		signing_secret  TEXT NOT NULL DEFAULT '',
+		previous_secret TEXT,
+		previous_until  INTEGER
+	);
+	INSERT INTO applications_new (id, name, created_at, signing_secret, previous_secret, previous_until)
+		SELECT id, name, created_at, signing_secret, previous_secret, previous_until FROM applications;
+	DELETE FROM sqlite_sequence WHERE name = 'applications_new';
+	INSERT INTO sqlite_sequence (name, seq) VALUES ('applications_new', max(
+		(SELECT coalesce(max(id), 0) FROM applications),
+		(SELECT coalesce(max(application_id), 0) FROM audit_log)));
+	DROP TABLE applications;
+	ALTER TABLE applications_new RENAME TO applications;`,
 }
 
 // ms returns SQL that converts a time stored as text by migrations 1 and 2
