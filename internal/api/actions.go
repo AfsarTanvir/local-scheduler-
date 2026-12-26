@@ -100,7 +100,7 @@ func canChange(c caller) bool { return !c.viewer }
 func canAdmin(c caller) bool  { return c.admin && !c.viewer }
 
 var (
-	pJob   = map[string]any{"type": "string", "description": "the job's name, exactly as listed"}
+	pJob   = map[string]any{"type": "string", "description": "the job's name, exactly as listed, or its id if a tool gave you one"}
 	pAppIn = map[string]any{"type": "string", "description": "the job's application, when several jobs share the name"}
 )
 
@@ -148,7 +148,8 @@ func actionTools(c caller) []ai.Tool {
 	return tools
 }
 
-// findJob finds the one job of that name the caller may see.
+// findJob finds the one job of that name, or with that id, the caller may
+// see. Names need not be unique; the error for several gives their ids.
 func (s *Server) findJob(c caller, a map[string]any) (job.Job, error) {
 	name, err := argString(a, "job")
 	if err != nil || name == "" {
@@ -169,6 +170,9 @@ func (s *Server) findJob(c caller, a map[string]any) (job.Job, error) {
 	}
 	var found []job.Job
 	for _, j := range jobs {
+		if j.ID == name && (appName == "" || j.App == appName) {
+			return j, nil
+		}
 		if strings.EqualFold(j.Name, name) && (appName == "" || j.App == appName) {
 			found = append(found, j)
 		}
@@ -179,11 +183,33 @@ func (s *Server) findJob(c caller, a map[string]any) (job.Job, error) {
 	case 1:
 		return found[0], nil
 	}
-	apps := make([]string, len(found))
-	for i, j := range found {
-		apps[i] = j.App
+	const most = 10
+	which := []string{}
+	for _, j := range found[:min(len(found), most)] {
+		which = append(which, fmt.Sprintf("%s (application %s, %s)", j.ID, j.App, jobWhen(j)))
 	}
-	return job.Job{}, fmt.Errorf("%d jobs are named %q, in applications %s: say which application", len(found), name, strings.Join(apps, ", "))
+	if len(found) > most {
+		which = append(which, "and more")
+	}
+	return job.Job{}, fmt.Errorf("%d jobs are named %q: say which application, or call again with one of these ids as job: %s",
+		len(found), name, strings.Join(which, "; "))
+}
+
+// jobWhen tells jobs of the same name apart.
+func jobWhen(j job.Job) string {
+	if j.RunAt != nil {
+		return "once at " + j.RunAt.UTC().Format("2006-01-02 15:04 UTC")
+	}
+	return "schedule " + j.Schedule
+}
+
+// jobLabel names a job in a proposal. Found by id, its name may not say
+// which one it is, so its schedule is added.
+func jobLabel(j job.Job, asked any) string {
+	if asked == j.ID {
+		return fmt.Sprintf("%q (application %s, %s)", j.Name, j.App, jobWhen(j))
+	}
+	return fmt.Sprintf("%q (application %s)", j.Name, j.App)
 }
 
 func (s *Server) findUser(a map[string]any) (store.User, error) {
@@ -221,7 +247,7 @@ func (s *Server) propose(c caller, call ai.Call) (*proposal, error) {
 		if err != nil {
 			return nil, err
 		}
-		where := fmt.Sprintf("job %q (application %s)", j.Name, j.App)
+		where := "job " + jobLabel(j, a["job"])
 		p := &proposal{Kind: strings.TrimPrefix(call.Name, "propose_"), Method: "POST"}
 		switch call.Name {
 		case "propose_pause_job":
@@ -268,7 +294,7 @@ func (s *Server) propose(c caller, call ai.Call) (*proposal, error) {
 				return nil, err
 			}
 			q.Set("job", j.ID)
-			parts = append(parts, fmt.Sprintf("of job %q (application %s)", j.Name, j.App))
+			parts = append(parts, "of job "+jobLabel(j, name))
 		}
 		status, err := argString(a, "status")
 		if err != nil {
