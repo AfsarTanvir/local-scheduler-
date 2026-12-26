@@ -97,6 +97,7 @@ type Run struct {
 	DurationMs int64      `json:"durationMs"`           // of the last try
 	Output     string     `json:"output,omitempty"`
 	Error      string     `json:"error,omitempty"`
+	NoRetry    bool       `json:"-"` // failed in a way that trying again cannot help
 }
 
 // Job is a Spec plus the state the scheduler manages.
@@ -284,6 +285,9 @@ func RetryDelay(attempt int) time.Duration {
 // means the request itself is wrong and will fail again the same way, so it
 // is not retried, except 408 (timeout), 425 (too early) and 429 (too many requests).
 func (r Run) Retryable() bool {
+	if r.NoRetry {
+		return false
+	}
 	if r.HTTPStatus >= 400 && r.HTTPStatus < 500 {
 		return r.HTTPStatus == 408 || r.HTTPStatus == 425 || r.HTTPStatus == 429
 	}

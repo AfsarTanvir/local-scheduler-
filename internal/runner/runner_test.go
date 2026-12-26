@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -164,6 +166,24 @@ func shellJob(command string) job.Job {
 			Shell:          &job.ShellTarget{Command: command},
 			TimeoutSeconds: 5,
 		},
+	}
+}
+
+func TestMain(m *testing.M) {
+	SetPolicy(Policy{AllowShell: true})
+	os.Exit(m.Run())
+}
+
+// A shell job saved while they were on must not run once they are off.
+func TestShellOff(t *testing.T) {
+	withPolicy(t, Policy{})
+	marker := filepath.Join(t.TempDir(), "ran")
+	run := Run(context.Background(), shellJob("echo x > "+marker))
+	if run.Status != job.StatusFailed || !strings.Contains(run.Error, "ALLOW_SHELL_JOBS") || run.Retryable() {
+		t.Errorf("run: %+v", run)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the command ran")
 	}
 }
 
