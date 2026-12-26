@@ -192,9 +192,10 @@ await fill('ak-provider', 'claude')
 check('another provider clears the model and the typed key', await until(`document.getElementById('ak-model').value === '' && document.getElementById('ak-key').value === ''`))
 await saveKey('claude-uicheckkey-0123456789-CLDE')
 check('a Claude key can be saved', await until(`/Claude key …CLDE/.test(document.querySelector('.aikey')?.innerText)`), await js(`document.querySelector('.aikey')?.innerText`))
-// Deleting the key takes the chat away again.
+// Deleting the key takes the question box away; the conversation, with what was confirmed, stays.
 await clickText('Delete')
-check('no chat after deleting the key', await until(`!!document.getElementById('ak-key') && !document.querySelector('.chat')`))
+check('no question box after deleting the key', await until(`!!document.getElementById('ak-key') && !document.querySelector('form.ask')`))
+check('a confirmed change stays confirmed', await js(`document.querySelector('.chat .action')?.innerText.includes('Done')`))
 
 console.log(`\nRESULT: ${pass} passed, ${fail} failed`)
 ws.close()
