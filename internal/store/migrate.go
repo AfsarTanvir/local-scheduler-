@@ -204,7 +204,8 @@ var migrations = []string{
 
 	// 12: AUTOINCREMENT, so an application never gets the id of a deleted
 	// one, whose audit log it would then see. The counter starts above every
-	// id the audit log knows.
+	// id the audit log knows. Entries up to a deletion are taken off their
+	// id, as a newer application may have it already.
 	`CREATE TABLE applications_new (
 		id              INTEGER PRIMARY KEY AUTOINCREMENT,
 		name            TEXT NOT NULL UNIQUE,
@@ -220,7 +221,11 @@ var migrations = []string{
 		(SELECT coalesce(max(id), 0) FROM applications),
 		(SELECT coalesce(max(application_id), 0) FROM audit_log)));
 	DROP TABLE applications;
-	ALTER TABLE applications_new RENAME TO applications;`,
+	ALTER TABLE applications_new RENAME TO applications;
+	UPDATE audit_log SET application_id = NULL
+		FROM (SELECT application_id AS app, max(id) AS last FROM audit_log
+			WHERE action = 'DELETE /applications/{app}' AND status = 204 GROUP BY application_id) AS deleted
+		WHERE audit_log.application_id = deleted.app AND audit_log.id <= deleted.last;`,
 }
 
 // ms returns SQL that converts a time stored as text by migrations 1 and 2
