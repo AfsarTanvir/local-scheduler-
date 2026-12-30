@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -198,16 +199,17 @@ func (s *Server) findJob(c caller, a map[string]any) (job.Job, error) {
 // jobWhen tells jobs of the same name apart.
 func jobWhen(j job.Job) string {
 	if j.RunAt != nil {
-		return "once at " + j.RunAt.UTC().Format("2006-01-02 15:04 UTC")
+		return "once at " + j.RunAt.UTC().Format("2006-01-02 15:04:05 UTC")
 	}
-	return "schedule " + j.Schedule
+	return "schedule " + j.Schedule + " " + cmp.Or(j.Timezone, "UTC")
 }
 
 // jobLabel names a job in a proposal. Found by id, its name may not say
-// which one it is, so its schedule is added.
+// which one it is, so its schedule is added, and the id for jobs that have
+// even that in common.
 func jobLabel(j job.Job, asked any) string {
 	if asked == j.ID {
-		return fmt.Sprintf("%q (application %s, %s)", j.Name, j.App, jobWhen(j))
+		return fmt.Sprintf("%q (application %s, %s, id %s)", j.Name, j.App, jobWhen(j), j.ID)
 	}
 	return fmt.Sprintf("%q (application %s)", j.Name, j.App)
 }

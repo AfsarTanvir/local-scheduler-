@@ -585,15 +585,15 @@ func TestAssistantJobsWithTheSameName(t *testing.T) {
 	p := &scripted{}
 	send, x, y := assistantServer(t, p)
 	var second struct{ ID string }
-	json.Unmarshal(send("POST", "/jobs", x, `{"name":"Nightly invoices","schedule":"30 4 * * *","type":"http","http":{"url":"http://localhost:1/a"}}`).Body.Bytes(), &second)
+	json.Unmarshal(send("POST", "/jobs", x, `{"name":"Nightly invoices","schedule":"0 2 * * *","timezone":"Asia/Dhaka","type":"http","http":{"url":"http://localhost:1/a"}}`).Body.Bytes(), &second)
 	acts, p := proposals(t, send, x, p, call("propose_pause_job", map[string]any{"job": "nightly invoices"}),
 		call("propose_pause_job", map[string]any{"job": second.ID}), call("propose_clear_history", map[string]any{"job": second.ID}))
 	msg := p.seen[1].Messages[len(p.seen[1].Messages)-1].Results[0].Error
-	if !strings.Contains(msg, second.ID+" (application x, schedule 30 4 * * *)") || !strings.Contains(msg, "schedule 0 2 * * *") {
+	if !strings.Contains(msg, second.ID+" (application x, schedule 0 2 * * * Asia/Dhaka)") || !strings.Contains(msg, "schedule 0 2 * * * UTC)") {
 		t.Errorf("the ids are not offered: %s", msg)
 	}
-	if len(acts) != 2 || acts[0].Path != "/jobs/"+second.ID+"/pause" || acts[0].Summary != `Pause job "Nightly invoices" (application x, schedule 30 4 * * *)` ||
-		!strings.Contains(acts[1].Summary, "schedule 30 4") {
+	if len(acts) != 2 || acts[0].Path != "/jobs/"+second.ID+"/pause" || acts[0].Summary != `Pause job "Nightly invoices" (application x, schedule 0 2 * * * Asia/Dhaka, id `+second.ID+`)` ||
+		!strings.Contains(acts[1].Summary, second.ID) {
 		t.Fatalf("proposals: %+v", acts)
 	}
 	// An id opens nothing that the name would not.
