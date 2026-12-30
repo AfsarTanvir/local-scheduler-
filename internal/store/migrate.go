@@ -226,6 +226,13 @@ var migrations = []string{
 		FROM (SELECT application_id AS app, max(id) AS last FROM audit_log
 			WHERE action = 'DELETE /applications/{app}' AND status = 204 GROUP BY application_id) AS deleted
 		WHERE audit_log.application_id = deleted.app AND audit_log.id <= deleted.last;`,
+
+	// 13: changes by the admin and dashboard users that are about no
+	// application were filed under "default" (id 1), whose keys could then
+	// read them. New ones are written without an application.
+	`UPDATE audit_log SET application_id = NULL
+		WHERE application_id = 1 AND key_id IS NULL
+			AND (action IN ('POST /assistant', 'POST /logout', 'POST /applications') OR action GLOB '* /users*' OR action GLOB '* /me/*');`,
 }
 
 // ms returns SQL that converts a time stored as text by migrations 1 and 2
