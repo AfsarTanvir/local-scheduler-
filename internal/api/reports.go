@@ -266,6 +266,7 @@ func (s *Server) clearRuns(w http.ResponseWriter, r *http.Request) {
 	if appID != 0 {
 		auditApp(r, appID)
 	}
+	auditTarget(r, "/runs?"+q.Encode())
 	n, err := s.store.ClearRuns(f)
 	if err != nil {
 		writeStoreError(w, err)

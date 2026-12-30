@@ -266,6 +266,48 @@ func TestMigrateTextTimes(t *testing.T) {
 	}
 }
 
+// Keys of the default application must not see the admin's other changes,
+// also those logged before the upgrade.
+func TestOldAdminEntriesLeaveDefaultApp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range append(append([]string{}, migrations[:12]...),
+		`PRAGMA user_version = 12`,
+		`INSERT INTO audit_log (at, application_id, key_id, actor, action, target, status) VALUES
+			(1, 1, NULL, 'user:o@example.com', 'POST /users', '/users', 201),
+			(1, 1, NULL, 'user:o@example.com', 'POST /users/{id}/disable', '/users/2/disable', 204),
+			(1, 1, NULL, 'user:o@example.com', 'PUT /me/ai-key', '/me/ai-key', 200),
+			(1, 1, NULL, 'user:o@example.com', 'POST /assistant', '/assistant', 200),
+			(1, 1, NULL, 'admin', 'POST /jobs', '/jobs', 201),
+			(1, 1, NULL, 'admin', 'PUT /codes/{code}', '/codes/a', 200),
+			(1, 1, 7, 'key:lsk_x', 'POST /users', '/users', 403),
+			(1, 2, NULL, 'admin', 'POST /applications', '/applications', 201)`,
+	) {
+		if _, err := old.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	old.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for app, want := range map[int64]string{0: "8 7 6 5 4 3 2 1", 1: "7 6 5", 2: "8"} {
+		entries, err := s.Audit(AuditFilter{AppID: app})
+		var ids []string
+		for _, e := range entries {
+			ids = append(ids, fmt.Sprint(e.ID))
+		}
+		if got := strings.Join(ids, " "); err != nil || got != want {
+			t.Errorf("audit log of application %d: %q, %v, want %q", app, got, err, want)
+		}
+	}
+}
+
 // The audit log is kept by application id, so an id must never come back.
 func TestAppIDsAreNotReused(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "old.db")

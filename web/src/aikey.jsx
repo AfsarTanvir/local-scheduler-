@@ -92,6 +92,7 @@ function KeyForm({ state, onSaved, onCancel }) {
     <form onSubmit={save}>
       <p className="muted small">
         Your key answers only your questions, and you pay for its use. It is stored encrypted and never shown again.
+        If someone else chose your password, change it first (Users page): they could log in as you and use the key.
         {p && <> Get one from <a href={p.url} target="_blank" rel="noreferrer">{p.where}</a>.</>}
       </p>
       {!window.isSecureContext && (

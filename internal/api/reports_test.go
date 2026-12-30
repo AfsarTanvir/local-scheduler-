@@ -142,6 +142,28 @@ func TestAuditLog(t *testing.T) {
 	}
 }
 
+// Keys of the default application see its jobs' changes, not the admin's others.
+func TestAuditOfDefaultApp(t *testing.T) {
+	send, _, _ := reportServer(t)
+	var k struct{ Key string }
+	json.Unmarshal(send("POST", "/applications/default/keys", "admin", `{}`).Body.Bytes(), &k)
+	send("POST", "/users", "admin", `{"email":"someone@example.com","password":"a long password","role":"viewer"}`)
+	send("POST", "/jobs", "admin", validJob)
+	send("PUT", "/codes/c1", "admin", validJob)
+	body := send("GET", "/audit?limit=500", k.Key, "").Body.String()
+	if strings.Contains(body, "/users") || strings.Contains(body, "POST /applications\"") {
+		t.Errorf("a default key sees: %s", body)
+	}
+	for _, want := range []string{`"POST /jobs"`, `"PUT /codes/{code}"`, `"POST /applications/{app}/keys"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("no %s in %s", want, body)
+		}
+	}
+	if all := send("GET", "/audit?limit=500", "admin", "").Body.String(); !strings.Contains(all, "POST /users") {
+		t.Errorf("the admin no longer sees it: %s", all)
+	}
+}
+
 func TestStatsSortAndStatus(t *testing.T) {
 	send, x, _ := reportServer(t)
 	var rows []struct{ App, JobName string }
@@ -232,7 +254,14 @@ func TestClearRuns(t *testing.T) {
 	if len(stats) != 2 || stats[0].Runs != 1 {
 		t.Fatalf("usage: %+v", stats)
 	}
-	if !strings.Contains(send("GET", "/audit", "admin", "").Body.String(), "DELETE /runs") {
-		t.Fatal("not audited")
+	// It says what was cleared; clearing all applications is about none.
+	if code, _ := clear("/runs?all=true", "admin"); code != 200 {
+		t.Fatalf("admin all: %d", code)
+	}
+	var log []struct{ App, Action, Target string }
+	json.Unmarshal(send("GET", "/audit?limit=2", "admin", "").Body.Bytes(), &log)
+	if len(log) != 2 || log[0].Action != "DELETE /runs" || log[0].Target != "/runs?all=true" || log[0].App != "" ||
+		log[1].Target != "/runs?job="+yRuns[0].JobID+"&status=success" || log[1].App != "y" {
+		t.Fatalf("audit log: %+v", log)
 	}
 }

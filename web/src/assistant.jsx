@@ -49,11 +49,12 @@ export function Assistant({ ownKeys }) {
     <>
       <h1>Assistant</h1>
       <p className="muted small">
-        Answers come from this scheduler's numbers. Only names, times and counts are sent to the AI provider: never URLs,
-        request bodies, run output or keys. It can propose changes, but nothing changes until you press Confirm.
+        Answers come from this scheduler's numbers. Only names, schedules, times, counts, ids and the labels of keys are sent to
+        the AI provider: never URLs, request bodies, run output or the keys themselves. It can propose changes, but nothing changes until you press Confirm.
       </p>
       {ownKeys && <AIKey onReady={setReady} />}
-      {ready && <section className="card chat">
+      {/* Without a key the conversation stays: it can hold a new key, shown only once, and what was already confirmed. */}
+      {(ready || turns.length > 0) && <section className="card chat">
         {turns.length === 0 && (
           <div className="examples">
             {examples.map((q) => <button key={q} onClick={() => send(q)}>{q}</button>)}
