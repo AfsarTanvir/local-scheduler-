@@ -39,6 +39,7 @@ func Run(ctx context.Context, j job.Job) job.Run {
 	run.Status = job.StatusSuccess
 	if err != nil {
 		run.Status = job.StatusFailed
+		run.NoRetry = errors.Is(err, ErrShellOff)
 		switch {
 		case errors.Is(ctx.Err(), context.DeadlineExceeded):
 			run.Error = fmt.Sprintf("timed out after %s", j.Timeout())

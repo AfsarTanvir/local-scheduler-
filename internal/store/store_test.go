@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -262,6 +263,115 @@ func TestMigrateTextTimes(t *testing.T) {
 	s.db.QueryRow(`SELECT count(*) FROM runs`).Scan(&n)
 	if n != 0 {
 		t.Fatalf("%d runs left after deleting their job", n)
+	}
+}
+
+// Keys of the default application must not see the admin's other changes,
+// also those logged before the upgrade.
+func TestOldAdminEntriesLeaveDefaultApp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range append(append([]string{}, migrations[:12]...),
+		`PRAGMA user_version = 12`,
+		`INSERT INTO audit_log (at, application_id, key_id, actor, action, target, status) VALUES
+			(1, 1, NULL, 'user:o@example.com', 'POST /users', '/users', 201),
+			(1, 1, NULL, 'user:o@example.com', 'POST /users/{id}/disable', '/users/2/disable', 204),
+			(1, 1, NULL, 'user:o@example.com', 'PUT /me/ai-key', '/me/ai-key', 200),
+			(1, 1, NULL, 'user:o@example.com', 'POST /assistant', '/assistant', 200),
+			(1, 1, NULL, 'admin', 'POST /jobs', '/jobs', 201),
+			(1, 1, NULL, 'admin', 'PUT /codes/{code}', '/codes/a', 200),
+			(1, 1, 7, 'key:lsk_x', 'POST /users', '/users', 403),
+			(1, 2, NULL, 'admin', 'POST /applications', '/applications', 201)`,
+	) {
+		if _, err := old.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	old.Close()
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for app, want := range map[int64]string{0: "8 7 6 5 4 3 2 1", 1: "7 6 5", 2: "8"} {
+		entries, err := s.Audit(AuditFilter{AppID: app})
+		var ids []string
+		for _, e := range entries {
+			ids = append(ids, fmt.Sprint(e.ID))
+		}
+		if got := strings.Join(ids, " "); err != nil || got != want {
+			t.Errorf("audit log of application %d: %q, %v, want %q", app, got, err, want)
+		}
+	}
+}
+
+// The audit log is kept by application id, so an id must never come back.
+func TestAppIDsAreNotReused(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range append(append([]string{}, migrations[:11]...),
+		`PRAGMA user_version = 11`,
+		`INSERT INTO applications (id, name, created_at, signing_secret, previous_secret, previous_until) VALUES (2, 'kept', 5, 'whsec_a', 'whsec_b', 9)`,
+		`INSERT INTO api_keys (application_id, prefix, hash, created_at) VALUES (2, 'lsk_x', x'00', 1)`,
+		// The id of application 2 belonged to another one before.
+		`INSERT INTO audit_log (at, application_id, actor, action, target, status) VALUES
+			(1, 2, 'admin', 'POST /applications', '/applications', 201),
+			(1, 1, 'admin', 'POST /jobs', '/jobs', 201),
+			(1, 2, 'admin', 'DELETE /applications/{app}', '/applications/first', 204),
+			(1, 2, 'admin', 'POST /applications', '/applications', 201),
+			(1, 2, 'viewer', 'DELETE /applications/{app}', '/applications/kept', 403)`,
+		// Application 4 was deleted before the upgrade.
+		`INSERT INTO audit_log (at, application_id, actor, action, target, status) VALUES (1, 4, 'admin', 'DELETE /applications/{app}', '/applications/gone', 204)`,
+	) {
+		if _, err := old.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	old.Close()
+
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var row string
+	if err := s.db.QueryRow(`SELECT name || created_at || signing_secret || previous_secret || previous_until FROM applications WHERE id = 2`).Scan(&row); err != nil || row != "kept5whsec_awhsec_b9" {
+		t.Fatalf("application changed: %q, %v", row, err)
+	}
+	for app, want := range map[int64]string{0: "6 5 4 3 2 1", 1: "2", 2: "5 4", 4: ""} {
+		entries, err := s.Audit(AuditFilter{AppID: app})
+		var ids []string
+		for _, e := range entries {
+			ids = append(ids, fmt.Sprint(e.ID))
+		}
+		if got := strings.Join(ids, " "); err != nil || got != want {
+			t.Errorf("audit log of application %d: %q, %v, want %q", app, got, err, want)
+		}
+	}
+	for _, want := range []int64{5, 6} { // 6: also when 5 left no trace at all
+		a, err := s.CreateApp("new", time.Now())
+		if err != nil || a.ID != want {
+			t.Fatalf("new application: %+v, %v, want id %d", a, err, want)
+		}
+		if err := s.DeleteApp(a.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Keys still belong to their application, and go with it.
+	if keys, err := s.Keys(2); err != nil || len(keys) != 1 {
+		t.Fatalf("keys: %+v, %v", keys, err)
+	}
+	if err := s.DeleteApp(2); err != nil {
+		t.Fatal(err)
+	}
+	if keys, _ := s.Keys(2); len(keys) != 0 {
+		t.Fatalf("keys left: %+v", keys)
 	}
 }
 
@@ -575,4 +685,129 @@ func TestSecondOpenIsRefused(t *testing.T) {
 		t.Fatalf("open after close: %v", err)
 	}
 	again.Close()
+}
+
+func TestStatsSortAndLimit(t *testing.T) {
+	s, _ := openTemp(t)
+	base := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
+	slow := addSpec(t, s, func(sp *job.Spec) { sp.Name = "slow" })
+	flaky := addSpec(t, s, func(sp *job.Spec) { sp.Name = "flaky" })
+	finishOne(t, s, slow, base, job.StatusSuccess, 1, 900)
+	for i := range 3 {
+		finishOne(t, s, flaky, base.Add(time.Duration(i)*time.Minute), job.StatusFailed, 1, 10)
+	}
+	top := func(sort string) StatRow {
+		t.Helper()
+		rows, err := s.Stats(StatsFilter{GroupBy: "job", Sort: sort, Limit: 1})
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("sort %s: %+v %v", sort, rows, err)
+		}
+		return rows[0]
+	}
+	if r := top("totalMs"); r.JobName != "slow" || r.AvgMs != 900 {
+		t.Fatalf("most time: %+v", r)
+	}
+	if r := top("failures"); r.JobName != "flaky" || r.Failures != 3 || r.AvgMs != 10 {
+		t.Fatalf("most failures: %+v", r)
+	}
+	if r := top("runs"); r.JobName != "flaky" {
+		t.Fatalf("most runs: %+v", r)
+	}
+	// A deleted job keeps its usage but has no name.
+	s.Delete(slow.ID)
+	if r := top("avgMs"); r.JobID != slow.ID || r.JobName != "" {
+		t.Fatalf("deleted job: %+v", r)
+	}
+	if _, err := s.Stats(StatsFilter{Sort: "drop table"}); err == nil {
+		t.Fatal("bad sort accepted")
+	}
+}
+
+func TestSnapshot(t *testing.T) {
+	s, _ := openTemp(t)
+	now := time.Now().UTC()
+	busy := addSpec(t, s, func(sp *job.Spec) { sp.Name = "busy" })
+	waiting := addSpec(t, s, func(sp *job.Spec) { sp.Name = "waiting" })
+	paused := addSpec(t, s, func(sp *job.Spec) { sp.Name = "paused" })
+	if _, err := s.Update(paused.ID, func(j *job.Job) error { j.Enabled = false; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartRun(busy.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := s.StartRun(waiting.ID, now)
+	retryAt := now.Add(time.Minute)
+	if err := s.RetryRun(waiting.ID, job.Run{ID: id, StartedAt: now, FinishedAt: now, Attempts: 1, RetryAt: &retryAt}); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := s.Snapshot(0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Jobs != 3 || snap.Paused != 1 || snap.RunningCount != 1 || snap.RetryingCount != 1 {
+		t.Fatalf("counts: %+v", snap)
+	}
+	if len(snap.Running) != 1 || snap.Running[0].JobName != "busy" || snap.Running[0].App != "default" {
+		t.Fatalf("running: %+v", snap.Running)
+	}
+	if len(snap.Retrying) != 1 || snap.Retrying[0].RetryAt == nil || !snap.Retrying[0].RetryAt.Equal(retryAt.Truncate(time.Millisecond)) {
+		t.Fatalf("retrying: %+v", snap.Retrying)
+	}
+	if len(snap.Next) != 2 {
+		t.Fatalf("next (paused job left out): %+v", snap.Next)
+	}
+	if snap, _ := s.Snapshot(999, 10); snap.Jobs != 0 || len(snap.Running) != 0 || len(snap.Next) != 0 {
+		t.Fatalf("other app: %+v", snap)
+	}
+}
+
+func TestSnapshotCapsLists(t *testing.T) {
+	s, _ := openTemp(t)
+	j := addSpec(t, s, func(*job.Spec) {})
+	for range snapshotListMax + 5 {
+		if _, err := s.StartRun(j.ID, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap, err := s.Snapshot(0, 10)
+	if err != nil || snap.RunningCount != snapshotListMax+5 || len(snap.Running) != snapshotListMax {
+		t.Fatalf("count %d, listed %d, %v", snap.RunningCount, len(snap.Running), err)
+	}
+}
+
+func TestClearRuns(t *testing.T) {
+	s, _ := openTemp(t)
+	base := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
+	a := addSpec(t, s, func(sp *job.Spec) { sp.Name = "a" })
+	b := addSpec(t, s, func(sp *job.Spec) { sp.Name = "b" })
+	for i := range 3 {
+		at := base.Add(time.Duration(i) * time.Hour)
+		finishOne(t, s, a, at, job.StatusFailed, 1, 10)
+		finishOne(t, s, a, at, job.StatusSuccess, 1, 10)
+		finishOne(t, s, b, at, job.StatusSuccess, 1, 10)
+	}
+	running, _ := s.StartRun(a.ID, base)
+	count := func(id string) int { runs, _ := s.Runs(id, 100); return len(runs) }
+
+	// Failed runs of a, before the last hour.
+	if n, err := s.ClearRuns(ClearFilter{JobID: a.ID, Status: job.StatusFailed, Before: base.Add(2 * time.Hour)}); err != nil || n != 2 {
+		t.Fatalf("failed before: %d %v", n, err)
+	}
+	if count(a.ID) != 5 || count(b.ID) != 3 { // a: 1 failed + 3 success + the running one
+		t.Fatalf("left: a %d b %d", count(a.ID), count(b.ID))
+	}
+	// Everything finished; the running run stays, and usage counts too.
+	if n, _ := s.ClearRuns(ClearFilter{}); n != 7 {
+		t.Fatalf("all: %d", n)
+	}
+	runs, _ := s.Runs(a.ID, 10)
+	if len(runs) != 1 || runs[0].ID != running || count(b.ID) != 0 {
+		t.Fatalf("running run must stay: %+v", runs)
+	}
+	if rows, _ := s.Stats(StatsFilter{}); rows[0].Runs != 9 {
+		t.Fatalf("usage was cleared: %+v", rows)
+	}
+	if n, _ := s.ClearRuns(ClearFilter{AppID: 999}); n != 0 {
+		t.Fatalf("other app: %d", n)
+	}
 }

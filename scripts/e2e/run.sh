@@ -214,6 +214,17 @@ check "with API_KEY: no key → 401" eq "$(status "$API/jobs")" 401
 check "with API_KEY: wrong key → 401" eq "$(status -H "Authorization: Bearer nope" "$API/jobs")" 401
 check "with API_KEY: right key → 200" eq "$(status -H "Authorization: Bearer $API_KEY" "$API/jobs")" 200
 check "with API_KEY: jobs still run" test "$(curl -s -H "Authorization: Bearer $API_KEY" "$API/jobs/$EVERY/runs?limit=1" | json 'len(d)')" -eq 1
+# The key must be neither in a shell job's environment nor, on Linux, readable
+# from the server's process.
+LEAK=$(curl -s -H "Authorization: Bearer $API_KEY" -X POST "$API/jobs" -d '{"name":"leak","schedule":"@every 1h","retries":0,"type":"shell","shell":{"command":"env | grep e2e-secret; grep -a e2e-secret /proc/$PPID/environ; echo looked"}}' | json 'd["id"]')
+curl -s -H "Authorization: Bearer $API_KEY" -X POST "$API/jobs/$LEAK/run" >/dev/null
+for _ in $(seq 50); do
+	LEAK_OUT=$(curl -s -H "Authorization: Bearer $API_KEY" "$API/jobs/$LEAK" | json 'd.get("lastRun", {}).get("output", "")')
+	[ -n "$LEAK_OUT" ] && break
+	sleep 0.1
+done
+check "with API_KEY: shell jobs cannot read it" bash -c '[[ $1 == *looked* && $1 != *e2e-secret* ]]' _ "$LEAK_OUT"
+curl -s -H "Authorization: Bearer $API_KEY" -X DELETE "$API/jobs/$LEAK" >/dev/null
 
 echo "--- applications and keys"
 A=(-H "Authorization: Bearer $API_KEY")
@@ -256,7 +267,8 @@ ONLYFAIL=$(curl -s "${A[@]}" -X POST "$API/jobs" -d '{"name":"onlyfail","history
 NOOUT=$(curl -s "${A[@]}" -X POST "$API/jobs" -d '{"name":"noout","storeOutput":false,"runAt":"2000-01-01T00:00:00Z","type":"http","http":{"url":"'$FAKE'/noout"}}' | json 'd["id"]')
 check "bad history value → 400" eq "$(status "${A[@]}" -X POST "$API/jobs" -d '{"name":"x","history":"some","runAt":"2000-01-01T00:00:00Z","type":"http","http":{"url":"http://a.b"}}')" 400
 sleep 4
-check "history none: runs happen, none kept" eq "$(test "$(hits /quiet)" -ge 2 && curl -s "${A[@]}" "$API/jobs/$QUIET/runs")" "[]"
+# A run in progress is listed until it ends, and this job runs every second.
+check "history none: runs happen, none kept" eq "$(test "$(hits /quiet)" -ge 2 && curl -s "${A[@]}" "$API/jobs/$QUIET/runs" | json '[r for r in d if r["status"] != "running"]')" "[]"
 check "history none: last run still shown with duration" eq "$(curl -s "${A[@]}" "$API/jobs/$QUIET" | json 'd["lastRun"]["status"], "durationMs" in d["lastRun"]')" "success True"
 check "history failures: failed runs kept" test "$(curl -s "${A[@]}" "$API/jobs/$ONLYFAIL/runs" | json 'len(d)')" -ge 2
 check "fail streak counts failed runs in a row" test "$(curl -s "${A[@]}" "$API/jobs/$ONLYFAIL" | json 'd["failStreak"]')" -ge 2

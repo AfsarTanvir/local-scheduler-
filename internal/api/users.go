@@ -27,20 +27,26 @@ const (
 	sessionTTL      = 12 * time.Hour
 	minPasswordLen  = 12
 	pbkdf2Iter      = 600_000 // OWASP's 2023 figure for PBKDF2-HMAC-SHA256
+	saltLen         = 16
+	keyLen          = 32
 	csrfHeader      = "X-Requested-By"
 	loginsPerMinute = 10
 )
 
 // HashPassword returns "pbkdf2-sha256$<iterations>$<salt>$<hash>".
 func HashPassword(password string) (string, error) {
-	salt := make([]byte, 16)
+	salt := make([]byte, saltLen)
 	rand.Read(salt)
-	key, err := pbkdf2.Key(sha256.New, password, salt, pbkdf2Iter, 32)
+	key, err := pbkdf2.Key(sha256.New, password, salt, pbkdf2Iter, keyLen)
 	if err != nil {
 		return "", err
 	}
+	return formatHash(salt, key), nil
+}
+
+func formatHash(salt, key []byte) string {
 	enc := base64.RawStdEncoding
-	return fmt.Sprintf("pbkdf2-sha256$%d$%s$%s", pbkdf2Iter, enc.EncodeToString(salt), enc.EncodeToString(key)), nil
+	return fmt.Sprintf("pbkdf2-sha256$%d$%s$%s", pbkdf2Iter, enc.EncodeToString(salt), enc.EncodeToString(key))
 }
 
 // checkPassword reports whether password matches hash.
@@ -61,8 +67,9 @@ func checkPassword(hash, password string) bool {
 }
 
 // dummyHash is checked when the email is unknown, so a login takes as long
-// whether or not the user exists.
-var dummyHash, _ = HashPassword("not a real password")
+// whether or not the user exists. It has the shape and cost of a real hash
+// but an all-zero salt and key, so making it takes no hashing at startup.
+var dummyHash = formatHash(make([]byte, saltLen), make([]byte, keyLen))
 
 func validRole(role string) bool { return role == "owner" || role == "viewer" }
 
@@ -115,6 +122,10 @@ func (s *Server) sessionCaller(r *http.Request) (caller, bool) {
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	if maybeCrossSite(r) {
+		writeError(w, http.StatusForbidden, "csrf", "send the header "+csrfHeader+" to log in from a browser")
+		return
+	}
 	if ok, wait := s.loginLimiter.allow(clientIP(r), time.Now()); !ok {
 		tooMany(w, wait)
 		return
@@ -279,7 +290,7 @@ func (s *Server) setPassword(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	if err := s.store.SetPassword(id, hash); err != nil {
+	if err := s.store.SetPassword(id, hash, c.userID == id); err != nil {
 		writeStoreError(w, err)
 		return
 	}

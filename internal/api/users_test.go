@@ -2,11 +2,13 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AfsarTanvir/local-scheduler-/internal/scheduler"
 	"github.com/AfsarTanvir/local-scheduler-/internal/store"
@@ -60,6 +62,22 @@ func TestPasswordHash(t *testing.T) {
 	}
 }
 
+// The dummy hash must cost as much to check as a real one, or the time a
+// login takes tells whether the email exists.
+func TestDummyHashLooksReal(t *testing.T) {
+	h, err := HashPassword("secret password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, dummy := strings.Split(h, "$"), strings.Split(dummyHash, "$")
+	if len(dummy) != 4 || dummy[0] != real[0] || dummy[1] != real[1] || len(dummy[2]) != len(real[2]) || len(dummy[3]) != len(real[3]) {
+		t.Fatalf("dummy hash %q is not like a real one %q", dummyHash, h)
+	}
+	if checkPassword(dummyHash, "") || checkPassword(dummyHash, "not a real password") {
+		t.Fatal("a password matches the dummy hash")
+	}
+}
+
 func TestLoginAndRoles(t *testing.T) {
 	h, _ := usersServer(t)
 	anon := &browser{t: t, h: h}
@@ -107,6 +125,11 @@ func TestLoginAndRoles(t *testing.T) {
 		{"GET", "/applications/x/signing-secret", ""},
 		{"GET", "/me/signing-secret", ""},
 		{"POST", "/users/1/password", `{"password":"take over the owner"}`},
+		// Names that look like a route viewers may use.
+		{"PUT", "/codes/password", validJob},
+		{"DELETE", "/codes/password", ""},
+		{"DELETE", "/schedules/password", ""},
+		{"DELETE", "/applications/password", ""},
 	} {
 		if rec := viewer.send(r.method, r.path, r.body, true); rec.Code != http.StatusForbidden {
 			t.Errorf("viewer %s %s: %d", r.method, r.path, rec.Code)
@@ -168,6 +191,47 @@ func TestAppKeyCannotChangePasswords(t *testing.T) {
 	}
 	if rec := send("GET", "/users", x, ""); rec.Code != http.StatusForbidden {
 		t.Fatalf("app key listing users: %d", rec.Code)
+	}
+}
+
+// One user must not use up the limit of the others or of the admin key.
+func TestRateLimitPerUser(t *testing.T) {
+	st := openStore(t)
+	srv := New(st, scheduler.New(st, fakeRun), false, "admin")
+	srv.SetRateLimit(3)
+	h := srv.Handler()
+	get := func(user string) int {
+		req := httptest.NewRequest("GET", "/me", nil)
+		if user == "" {
+			req.Header.Set("Authorization", "Bearer admin")
+		} else {
+			req.AddCookie(&http.Cookie{Name: sessionCookie, Value: user})
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, name := range []string{"busy", "other"} {
+		u, err := st.CreateUser(store.User{Email: name + "@example.com", PasswordHash: "x", Role: "viewer", CreatedAt: time.Now()})
+		if err == nil {
+			for _, session := range []string{name, name + "-2"} {
+				err = errors.Join(err, st.CreateSession(hashToken(session), u.ID, time.Now().Add(time.Hour)))
+			}
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, want := range []int{200, 200, 200, 429} {
+		if got := get("busy"); got != want {
+			t.Fatalf("request %d: %d, want %d", i+1, got, want)
+		}
+	}
+	if got := get("busy-2"); got != 429 {
+		t.Errorf("a second login gives a second limit: %d", got)
+	}
+	if a, b := get("other"), get(""); a != 200 || b != 200 {
+		t.Errorf("another user: %d, the admin key: %d", a, b)
 	}
 }
 

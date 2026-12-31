@@ -29,7 +29,8 @@ type Users interface {
 	CreateUser(u User) (User, error)
 	UserByEmail(email string) (User, error)
 	ListUsers() ([]User, error)
-	// DisableUser stops a user from logging in and ends their sessions.
+	// DisableUser stops a user from logging in, ends their sessions and
+	// deletes their AI key.
 	// It refuses (ErrLastOwner) to disable the last active owner.
 	DisableUser(id int64, now time.Time) error
 	// SetRole makes a user an owner or a viewer. It refuses (ErrLastOwner)
@@ -37,7 +38,9 @@ type Users interface {
 	// read again on every request.
 	SetRole(id int64, role string) error
 	// SetPassword changes a user's password hash and ends their sessions.
-	SetPassword(id int64, hash string) error
+	// Unless the user did it themselves (own), it also deletes their AI key:
+	// whoever knows the new password could spend it.
+	SetPassword(id int64, hash string, own bool) error
 	CreateSession(tokenHash []byte, userID int64, expires time.Time) error
 	// SessionUser returns the user of a live session of an enabled user.
 	SessionUser(tokenHash []byte, now time.Time) (User, error)
@@ -97,7 +100,7 @@ func (s *SQLite) ListUsers() ([]User, error) {
 }
 
 func (s *SQLite) DisableUser(id int64, now time.Time) error {
-	return s.changeUser(id, true, `UPDATE users SET disabled_at = coalesce(disabled_at, ?) WHERE id = ?`, formatTime(now), id)
+	return s.changeUser(id, true, true, `UPDATE users SET disabled_at = coalesce(disabled_at, ?) WHERE id = ?`, formatTime(now), id)
 }
 
 func (s *SQLite) SetRole(id int64, role string) error {
@@ -138,13 +141,14 @@ func checkNotLastOwner(tx *sql.Tx, id int64) error {
 	return nil
 }
 
-func (s *SQLite) SetPassword(id int64, hash string) error {
-	return s.changeUser(id, false, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
+func (s *SQLite) SetPassword(id int64, hash string, own bool) error {
+	return s.changeUser(id, false, !own, `UPDATE users SET password_hash = ? WHERE id = ?`, hash, id)
 }
 
 // changeUser runs an update of one user and ends the user's sessions.
-// With keepOwner it first refuses to change the last active owner.
-func (s *SQLite) changeUser(id int64, keepOwner bool, query string, args ...any) error {
+// With keepOwner it first refuses to change the last active owner; with
+// dropAIKey it also deletes the user's AI key.
+func (s *SQLite) changeUser(id int64, keepOwner, dropAIKey bool, query string, args ...any) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -164,6 +168,11 @@ func (s *SQLite) changeUser(id int64, keepOwner bool, query string, args ...any)
 	}
 	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id = ?`, id); err != nil {
 		return err
+	}
+	if dropAIKey {
+		if _, err := tx.Exec(`DELETE FROM user_ai_keys WHERE user_id = ?`, id); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

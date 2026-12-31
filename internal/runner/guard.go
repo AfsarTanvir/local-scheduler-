@@ -11,9 +11,12 @@ import (
 	"time"
 )
 
-// Policy limits where HTTP jobs may send requests. Someone who can create
-// jobs could otherwise make the scheduler call internal services for them.
+// Policy limits what jobs may do. Someone who can create jobs could
+// otherwise make the scheduler call internal services for them.
 type Policy struct {
+	// AllowShell lets shell jobs run. Without it their runs fail, also those
+	// of jobs saved while it was on.
+	AllowShell bool
 	// BlockPrivate also refuses loopback and private networks (10/8,
 	// 172.16/12, 192.168/16, fc00::/7). Link-local addresses, which include
 	// cloud metadata services (169.254.169.254), are always refused.
@@ -37,6 +40,9 @@ var client = &http.Client{
 				return checkAddress(address)
 			},
 		}).DialContext,
+		// Only the first 4 KB is kept, so gzip gains little, and an answer
+		// wrongly labeled as gzip would make finished work look failed.
+		DisableCompression:  true,
 		MaxIdleConnsPerHost: 4,
 		IdleConnTimeout:     90 * time.Second,
 	},

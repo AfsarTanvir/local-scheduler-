@@ -75,10 +75,14 @@ type Store interface {
 	ClaimRetry(runID int64) (bool, error)
 	// Stats sums hourly usage; see StatsFilter.
 	Stats(f StatsFilter) ([]StatRow, error)
+	// Snapshot is what is running, retrying and due next.
+	Snapshot(appID int64, next int) (Snapshot, error)
 	// Cleanup deletes finished runs that started before runsBefore and usage
 	// rows older than statsBefore, at most batch rows per statement so the
 	// database is never locked for long. It returns how many rows it deleted.
 	Cleanup(runsBefore, statsBefore time.Time, batch int) (int64, error)
+	// ClearRuns deletes finished runs on request; see ClearFilter.
+	ClearRuns(f ClearFilter) (int64, error)
 	// RecoverInterrupted marks runs left "running" by a crash as failed
 	// and frees their jobs. Call it before the scheduler starts.
 	RecoverInterrupted(now time.Time) (int, error)
@@ -88,6 +92,7 @@ type Store interface {
 	Apps    // applications and their API keys; see apps.go
 	History // runs across jobs and the audit log; see history.go
 	Users   // dashboard users and sessions; see users.go
+	AIKeys  // users' own AI provider keys, encrypted; see aikeys.go
 	Close() error
 }
 

@@ -110,10 +110,15 @@ if [ "$NEW_SCHEMA" = "$OLD_SCHEMA" ]; then
 else
 	"$WORK/old-bin" >"$WORK/refused.log" 2>&1 &
 	P=$!
-	sleep 1
+	# It should exit by itself; a busy machine can need more than a second.
+	for _ in $(seq 100); do
+		kill -0 "$P" 2>/dev/null || break
+		sleep 0.1
+	done
+	check "old binary stops by itself" bash -c "! kill -0 $P"
 	kill "$P" 2>/dev/null
 	wait "$P" 2>/dev/null
-	check "old binary stops with a clear message" grep -q "newer than this program" "$WORK/refused.log"
+	check "old binary gives a clear message" grep -q "newer than this program" "$WORK/refused.log"
 fi
 
 echo

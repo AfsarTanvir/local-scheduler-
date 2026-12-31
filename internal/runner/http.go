@@ -11,8 +11,9 @@ import (
 	"github.com/AfsarTanvir/local-scheduler-/internal/job"
 )
 
-// runHTTP sends the job's request. Any 2xx response is a success.
-// The timeout comes from ctx, so the default client is fine here.
+// runHTTP sends the job's request. Any 2xx response is a success, once its
+// whole body has arrived. The timeout comes from ctx, so the default client
+// is fine here.
 func runHTTP(ctx context.Context, j job.Job, status *int) (string, error) {
 	t := j.HTTP
 	req, err := http.NewRequestWithContext(ctx, t.Method, t.URL, strings.NewReader(t.Body))
@@ -37,10 +38,18 @@ func runHTTP(ctx context.Context, j job.Job, status *int) (string, error) {
 	defer resp.Body.Close()
 	*status = resp.StatusCode
 
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, maxOutput))
-	output := resp.Status + "\n" + string(body)
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return output, fmt.Errorf("unexpected status %s", resp.Status)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, maxOutput))
+		return resp.Status + "\n" + string(body), fmt.Errorf("unexpected status %s", resp.Status)
+	}
+	// Read to the end but keep only the start: the target may still be
+	// working while it sends the body, and hanging up could stop it. If the
+	// timeout or a lost connection cuts the body off, the work may not be done.
+	body := &limitedBuffer{limit: maxOutput}
+	_, err = io.Copy(body, resp.Body)
+	output := resp.Status + "\n" + body.buf.String()
+	if err != nil {
+		return output, fmt.Errorf("reading the response: %w", err)
 	}
 	return output, nil
 }
